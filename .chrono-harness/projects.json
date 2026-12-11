@@ -4,7 +4,9 @@
   "owners": [
     "host",
     "host-registrations",
-    "rust-proof-policy-tests"
+    "rust-proof-policy-tests",
+    "spec",
+    "spec-tests"
   ],
   "projects": [
     {
@@ -37,6 +39,89 @@
           "argv": [
             "rust-contracts",
             ".chrono-harness/config.json"
+          ]
+        }
+      }
+    },
+    {
+      "id": "spec",
+      "kind": "production",
+      "manifest": "Cargo.toml",
+      "language": "rust",
+      "test_project": "spec-tests",
+      "actions": {
+        "catalog": {
+          "operation": "verify.catalog",
+          "tool": "verus",
+          "argv": [
+            "--crate-type=lib",
+            "--no-cheating",
+            "--no-external-by-default",
+            "--num-threads",
+            "2",
+            "--output-json",
+            "--compile",
+            "--emit=link={operation_state}/verify.catalog.rlib,dep-info={operation_state}/verify.catalog.rlib.d",
+            "src/catalog_policy.rs",
+            "-o",
+            "{operation_state}/verify.catalog.rlib",
+            "-Zchecksum-hash-algorithm=sha256"
+          ],
+          "output_contract": {
+            "version": "0.2026.04.24.f8e1704",
+            "commit": "f8e17045c4ac17a02e566b8997070f2eecc255be"
+          }
+        },
+        "release": {
+          "operation": "verify.release",
+          "tool": "verus",
+          "argv": [
+            "--crate-type=lib",
+            "--no-cheating",
+            "--no-external-by-default",
+            "--num-threads",
+            "2",
+            "--output-json",
+            "--compile",
+            "--emit=link={operation_state}/verify.release.rlib,dep-info={operation_state}/verify.release.rlib.d",
+            "src/release_policy.rs",
+            "-o",
+            "{operation_state}/verify.release.rlib",
+            "-Zchecksum-hash-algorithm=sha256"
+          ],
+          "output_contract": {
+            "version": "0.2026.04.24.f8e1704",
+            "commit": "f8e17045c4ac17a02e566b8997070f2eecc255be"
+          }
+        }
+      }
+    },
+    {
+      "id": "spec-tests",
+      "kind": "test",
+      "language": "rust",
+      "tests_for": "spec",
+      "actions": {
+        "execute": {
+          "operation": "test.spec",
+          "tool": "rustup",
+          "argv": [
+            "run",
+            "1.95.0",
+            "cargo",
+            "test",
+            "--locked",
+            "--target-dir",
+            ".chrono-harness/state/spec/cargo"
+          ]
+        },
+        "inventory": {
+          "operation": "validate.spec-rust",
+          "tool": "chrono-judge-registration",
+          "argv": [
+            "rust-contracts",
+            ".chrono-harness/config.json",
+            "spec"
           ]
         }
       }

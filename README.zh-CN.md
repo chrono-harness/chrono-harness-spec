@@ -1,26 +1,17 @@
-# Chrono Harness 仓库起点
+# chrono-spec
 
-[English](README.md)
+查询 Chrono Harness 各产品的能力、前置依赖、变更影响及发行记录。各产品维护自己的目录，组织入口仓提供固定索引。开发者执行 `cargo build --release --locked` 构建二进制。在 chrono-harness-main 检出根目录运行命令，或用 `--spec-dir DIR` 指定含 catalog.json 与 sources.json 的目录。
 
-点击 GitHub 的 **Use this template → Create a new repository**，创建并克隆你的仓库。安装 mise 后，在仓库根目录执行以下命令。
+| 命令 | 用途 |
+| --- | --- |
+| `chrono-spec list [PRODUCT]` | 列出产品或指定产品的能力 |
+| `chrono-spec show ID --format text` | 阅读负责仓的条款和验收 |
+| `chrono-spec needs ID` | 查询全部前置能力 |
+| `chrono-spec impact ID` | 查询受影响的能力 |
+| `chrono-spec check` | 核对目录、依赖和环 |
+| `chrono-spec release PRODUCT TAG` | 读取某次公开发行与固定源码的关系 |
+| `chrono-spec versions ID` | 从一项能力反查版本、计划及缺证 |
 
-```sh
-mise trust
-mise run harness-setup
-```
+`check --candidate PRODUCT FILE` 用于代入尚未合入的目录，多个改动可重复给出该参数。`--checkouts DIR` 从 DIR/<产品> 的固定 Git 对象读取外部目录。默认通过 HTTPS 读取固定目录。发行查询使用已经登录的 GitHub CLI。查询成功退出 0，输入错误、缺证或外部命令失败退出 2，具体原因进入 stderr。[产品规范](spec/catalog.json)
 
-本仓的 `main` 分支使用已发布的正式组件，供创建新仓时使用。`dev` 分支使用组件开发线发布的预览版。各分支将通道写入安装配置，检出对应提交即可复现该通道。安装时按通道查询发行并校验当前平台的 SHA-256。可用 Copier 为各工具分别保存正式版、测试版或精确标签，也可在单次安装时覆盖这些选择。[混合选版与单次覆盖示例](.chrono-harness/TEMPLATE.zh-CN.md#保存各工具的版本选择) · [默认工具发行进度](https://github.com/chrono-harness/chrono-harness-main/issues/15)
-
-首次安装会从 origin 识别 GitHub 仓库与默认分支。运行 `mise current` 查看实际采用的版本。AI 打开根目录的 AGENTS.md 或 CLAUDE.md 即可阅读默认工作规则。
-
-仓库的默认分支可以称为 `trunk` 等任意有效分支名。首次推送从事件读取默认分支。本地设置为该分支及 `dev`、`main` 生成区分大小写的原生过滤器。新仓以默认分支的无父提交为基线创建登记工作树，在第一张 PR 中提交生成的工作流和宿主答案，更改默认分支名后重新运行设置。普通 PR 检查固定合并提交，落地推送检查该事件的 before 和 after。
-
-添加第一个业务文件时，在 [FILEMAP.json](.chrono-harness/FILEMAP.json) 登记它的路径、负责方和受影响的检查。可对照模板的 `.chrono-harness/verification/template_setup.rs`，按[文件登记说明](.chrono-harness/TEMPLATE.zh-CN.md#添加业务文件)把源码连到实际测试。
-
-GitHub Actions 依赖默认每日检查。频率、更新范围和自动合并可按仓库调整。[设置或停用 Dependabot](.chrono-harness/TEMPLATE.zh-CN.md#依赖更新)
-
-默认安装全部组件。工具选装、增补本仓指令和 Issue 路线图见[使用说明](.chrono-harness/TEMPLATE.zh-CN.md)。已有项目使用 [Copier 配方](https://github.com/chrono-harness/chrono-harness-copier)。组件清单和开发入口见 [Chrono Harness](https://github.com/chrono-harness/chrono-harness-main)。
-
-模板维护者在功能 PR 中更新相应条款。可按稳定 ID 查阅依赖及已登记的版本记录。[chrono-harness-template 的产品规范](spec/catalog.json) · [版本与发布规范](https://github.com/chrono-harness/chrono-harness-main/blob/dev/spec/versions.md)
-
-语言选项保存在 Copier 答案中。首次设置并提交后，可按[切换项目语言](.chrono-harness/TEMPLATE.zh-CN.md#language)切换工作指南和贡献表单。
+[条款格式与固定索引](docs/catalog.md) · [发行登记与缺证](docs/versions.md)

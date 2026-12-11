@@ -19,8 +19,7 @@
       ".chrono-harness/bin/chrono-harness",
       "check"
     ],
-    "profile": ".chrono-harness/config.json",
-    "initial_profile": ".chrono-harness/ci/check.json",
+    "profile": ".chrono-harness/ci/check.json",
     "inputs": {
       "local": {
         "operation": "prepare.check.local",
@@ -161,8 +160,10 @@
     "tool": "git"
   },
   "input_closure": {
-    "status": "declared-complete",
-    "unresolved": [],
+    "status": "incomplete",
+    "unresolved": [
+      "The native Rust test compiler, SDK and Cargo dependencies are not captured as a complete input closure."
+    ],
     "bindings": [
       {
         "id": "execute-registration",
@@ -305,6 +306,25 @@
           "tool:chrono-judge-registration",
           "input:installed-registration"
         ]
+      },
+      {
+        "id": "spec-proofs",
+        "consumer": "project:spec",
+        "kind": "registered-tool-execution",
+        "inputs": [
+          "tool:verus",
+          "input:proof-verus-launcher"
+        ]
+      },
+      {
+        "id": "spec-native-tests",
+        "consumer": "project:spec-tests",
+        "kind": "registered-tool-execution",
+        "inputs": [
+          "tool:rustup",
+          "tool:chrono-judge-registration",
+          "input:installed-registration"
+        ]
       }
     ]
   },
@@ -434,6 +454,18 @@
         "--version"
       ],
       "expected_version": "Verus\n  Version: 0.2026.04.24.f8e1704\n  Profile: release\n  Platform: macos_aarch64\n  Toolchain: 1.95.0-aarch64-apple-darwin"
+    },
+    {
+      "id": "rustup",
+      "program": "rustup",
+      "resolution": "PATH-once",
+      "version_argv": [
+        "run",
+        "1.95.0",
+        "cargo",
+        "--version"
+      ],
+      "expected_version": "cargo 1.95.0 (f2d3ce0bd 2026-03-21)"
     }
   ],
   "semantic_fields": [],
@@ -491,22 +523,12 @@
       "owner": "host",
       "kind": "pr-reminder-state",
       "tracked": false
-    }
-  ],
-  "execution_units": {
-    "units": {
-      "rust-proof-policy": {
-        "tests": [
-          "test:rust-proof-policy-tests"
-        ],
-        "report_path": ".chrono-harness/state/rust-proof-policy/check.json"
-      }
     },
-    "shared_operations": {},
-    "report_path": ".chrono-harness/state/collection/check.json",
-    "collection_limits": {
-      "manifest_bytes": 8388608,
-      "report_bytes": 8388608
+    {
+      "path": "target/",
+      "owner": "spec",
+      "kind": "cargo-build-output",
+      "tracked": false
     }
-  }
+  ]
 }

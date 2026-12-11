@@ -19,7 +19,7 @@ dependabot_updates:
     package-ecosystem: github-actions
     schedule:
         interval: daily
-dev_branch: "main"
+dev_branch: "dev"
 features:
 - cache
 - ci
@@ -53,7 +53,7 @@ portable_guides: true
 project_guide: '[Rust + Verus](.chrono-harness/TEMPLATE.md#rust-verus) · [简体中文](.chrono-harness/TEMPLATE.zh-CN.md#rust-verus)'
 publisher_workflow: Release
 release_plan: {}
-repository: "chrono-harness/chrono-harness-template"
+repository: "chrono-harness/chrono-harness-spec"
 required_check: check
 roadmap_actions_lock: false
 strict_host_adapters: {}
