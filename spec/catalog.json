@@ -26,7 +26,7 @@
     }
   ],
   "deliveries": [
-    {"requirement":"spec/catalog-queries","tag":"v0.1.0","change":"added","state":"planned","evidence":[]},
-    {"requirement":"spec/release-queries","tag":"v0.1.0","change":"added","state":"planned","evidence":[]}
+    {"requirement":"spec/catalog-queries","tag":"v0.1.0","change":"added","state":"ready","evidence":["https://github.com/chrono-harness/chrono-harness-spec/issues/2#issuecomment-7620744162"]},
+    {"requirement":"spec/release-queries","tag":"v0.1.0","change":"added","state":"ready","evidence":["https://github.com/chrono-harness/chrono-harness-spec/issues/3#issuecomment-7620560094"]}
   ]
 }

@@ -13,3 +13,5 @@
 | `chrono-spec versions ID` | 从一项能力反查版本、计划及缺证 |
 
 `check --candidate PRODUCT FILE` 用于代入尚未合入的目录，多个改动可重复给出该参数。`--checkouts DIR` 从 DIR/<产品> 的固定 Git 对象读取外部目录。默认通过 HTTPS 读取固定目录。发行查询使用已经登录的 GitHub CLI。查询成功退出 0，输入错误、缺证或外部命令失败退出 2，具体原因进入 stderr。[产品规范](spec/catalog.json)
+
+[条款格式与固定索引](docs/catalog.md) · [发行登记与缺证](docs/versions.md)
