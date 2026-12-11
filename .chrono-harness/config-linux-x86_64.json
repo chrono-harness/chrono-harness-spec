@@ -19,8 +19,7 @@
       ".chrono-harness/bin/chrono-harness",
       "check"
     ],
-    "profile": ".chrono-harness/config.json",
-    "initial_profile": ".chrono-harness/ci/check.json",
+    "profile": ".chrono-harness/ci/check.json",
     "inputs": {
       "local": {
         "operation": "prepare.check.local",
@@ -463,7 +462,7 @@
       "version_argv": [
         "--version"
       ],
-      "expected_version": null
+      "expected_version": "cargo 1.95.0 (f2d3ce0bd 2026-03-21)"
     }
   ],
   "semantic_fields": [],
@@ -528,27 +527,5 @@
       "kind": "cargo-build-output",
       "tracked": false
     }
-  ],
-  "execution_units": {
-    "units": {
-      "rust-proof-policy": {
-        "tests": [
-          "test:rust-proof-policy-tests"
-        ],
-        "report_path": ".chrono-harness/state/rust-proof-policy/check.json"
-      },
-      "spec": {
-        "tests": [
-          "test:spec-tests"
-        ],
-        "report_path": ".chrono-harness/state/spec/check.json"
-      }
-    },
-    "shared_operations": {},
-    "report_path": ".chrono-harness/state/collection/check.json",
-    "collection_limits": {
-      "manifest_bytes": 8388608,
-      "report_bytes": 8388608
-    }
-  }
+  ]
 }

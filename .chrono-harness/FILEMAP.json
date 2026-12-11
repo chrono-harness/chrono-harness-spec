@@ -78,7 +78,12 @@
       "owner": "host",
       "surface": "product",
       "cost": "unmeasured",
-      "edges": []
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:spec-tests"
+        }
+      ]
     },
     {
       "path": ".chrono-harness/ci/check.json",
@@ -89,6 +94,10 @@
         {
           "kind": "test-execution",
           "to": "test:rust-proof-policy-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:spec-tests"
         }
       ],
       "verification": {
@@ -101,7 +110,12 @@
       "owner": "host",
       "surface": "judge-policy",
       "cost": "unmeasured",
-      "edges": [],
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:spec-tests"
+        }
+      ],
       "verification": {
         "role": "data",
         "roots": []
@@ -116,6 +130,10 @@
         {
           "kind": "test-execution",
           "to": "test:rust-proof-policy-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:spec-tests"
         }
       ],
       "verification": {
@@ -132,6 +150,10 @@
         {
           "kind": "test-execution",
           "to": "test:rust-proof-policy-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:spec-tests"
         }
       ],
       "verification": {
@@ -148,6 +170,10 @@
         {
           "kind": "test-execution",
           "to": "test:rust-proof-policy-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:spec-tests"
         }
       ],
       "verification": {
@@ -313,7 +339,12 @@
       "owner": "host",
       "surface": "membership",
       "cost": "unmeasured",
-      "edges": []
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:spec-tests"
+        }
+      ]
     },
     {
       "path": ".config/mise/conf.d/selected-chrono-harness.toml",
@@ -673,7 +704,12 @@
       "owner": "host",
       "surface": "membership",
       "cost": "unmeasured",
-      "edges": [],
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:spec-tests"
+        }
+      ],
       "verification": {
         "role": "data",
         "roots": []
@@ -945,6 +981,41 @@
       "from": "project:rust-proof-policy-tests",
       "kind": "test-execution",
       "to": "test:rust-proof-policy-tests"
+    },
+    {
+      "from": "tool:verus",
+      "kind": "runtime-input",
+      "to": "project:spec"
+    },
+    {
+      "from": "input:proof-verus-launcher",
+      "kind": "runtime-input",
+      "to": "project:spec"
+    },
+    {
+      "from": "tool:cargo",
+      "kind": "runtime-input",
+      "to": "project:spec-tests"
+    },
+    {
+      "from": "tool:chrono-judge-registration",
+      "kind": "runtime-input",
+      "to": "project:spec-tests"
+    },
+    {
+      "from": "input:installed-registration",
+      "kind": "runtime-input",
+      "to": "project:spec-tests"
+    },
+    {
+      "from": "project:spec",
+      "kind": "test-execution",
+      "to": "test:spec-tests"
+    },
+    {
+      "from": "project:spec-tests",
+      "kind": "test-execution",
+      "to": "test:spec-tests"
     }
   ],
   "execution_plans": {
