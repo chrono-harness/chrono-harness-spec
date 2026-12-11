@@ -521,6 +521,12 @@
       "owner": "host",
       "kind": "pr-reminder-state",
       "tracked": false
+    },
+    {
+      "path": "target/",
+      "owner": "spec",
+      "kind": "cargo-build-output",
+      "tracked": false
     }
   ],
   "execution_units": {

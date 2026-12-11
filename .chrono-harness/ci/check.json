@@ -18,7 +18,8 @@
       ".chrono-harness/pr-reminders.sqlite3",
       ".chrono-harness/pr-reminders.sqlite3-journal",
       ".chrono-harness/pr-reminders.sqlite3-wal",
-      ".chrono-harness/pr-reminders.sqlite3-shm"
+      ".chrono-harness/pr-reminders.sqlite3-shm",
+      "target/"
     ],
     "required_inputs": [
       ".chrono-harness/ci/check.json",
