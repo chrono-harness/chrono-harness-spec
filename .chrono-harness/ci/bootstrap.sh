@@ -27,10 +27,18 @@ config=$(jq -er --arg platform "$platform" '.platforms[$platform]' .chrono-harne
 programs=$(jq -r '.tools[].program | select(startswith(".chrono-harness/bin/"))' "$config")
 [ -n "$programs" ] || { echo 'Missing registered host tools.' >&2; exit 2; }
 
+# The check profile invokes the diagnostics publisher by name.
+profile=$(jq -er '.collection.check_config' .chrono-harness/ci/github.json)
+if jq -e '.policy.execution_diagnostics == "chrono-log-stderr/v1"' "$profile" >/dev/null; then
+    programs="$programs
+$bin/chrono-diagnostics"
+fi
+
 # Both native unit checks and zero-unit detection capture registered executable inputs.
 hosted=false
 if [ "$#" -eq 0 ] && [ "${GITHUB_ACTIONS:-}" = true ]; then
     hosted=true
+    set -- rust
     while IFS= read -r program; do
         name=${program#"$bin"/}
         case "$name" in */*|""|.|..) echo "Invalid registered tool path: $program" >&2; exit 1 ;; esac
