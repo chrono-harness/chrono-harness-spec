@@ -324,6 +324,17 @@ mod tests {
     }
 
     #[test]
+    fn an_external_pin_requires_a_product_name_with_an_alphanumeric_first_byte() {
+        let sample = Sample::new();
+        let repo = format!("{PREFIX}-wrong");
+        let index = json!({"schema":1,"repositories":{repo:SHA}});
+        fs::write(sample.dir.join("sources.json"), index.to_string()).unwrap();
+        assert!(matches!(Catalogs::open(&sample.dir, None, &[], &sample),
+            Err(e) if e.contains("invalid repository")));
+        assert!(sample.reads.lock().unwrap().is_empty());
+    }
+
+    #[test]
     fn rejects_ambiguous_json_and_invalid_requirements() {
         assert!(
             unique_json(br#"{"obj":{"item":1,"item":2}}"#)
@@ -352,6 +363,8 @@ mod tests {
             ("behavior", json!(" ")),
             ("acceptance", json!([])),
             ("evidence", json!(["file:x"])),
+            ("evidence", json!(["https:example.org/bare"])),
+            ("evidence", json!(["https:///empty-authority"])),
             ("extra", Value::Null),
         ] {
             let mut invalid = row("pr/watch", &[]);

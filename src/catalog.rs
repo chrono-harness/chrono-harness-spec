@@ -156,11 +156,16 @@ impl FixedCatalogReader for GitCatalogReader {
 fn nonempty(v: &Value) -> bool {
     v.as_str().is_some_and(|s| !s.trim().is_empty())
 }
-// verus-boundary 41690c9e115089fdcbe4a62c74e05778c035ba7913178ac0ea0c0a994a72e92c Parses externally supplied evidence links with the URL crate and reads their scheme and authority.
+// verus-boundary bfb5d173a1dee45585b27ff7dff07c6a94ef745e2687f32ebee5542dcd9fbcb2 Reads the HTTPS scheme and explicit authority from the wire and parses its host through the URL crate.
 fn https(v: &Value) -> bool {
-    v.as_str()
-        .and_then(|s| url::Url::parse(s).ok())
-        .is_some_and(|u| u.scheme() == "https" && u.host_str().is_some())
+    v.as_str().is_some_and(|value| {
+        let Some((scheme, authority_and_path)) = value.split_once("://") else {
+            return false;
+        };
+        scheme.eq_ignore_ascii_case("https")
+            && !authority_and_path.starts_with(['/', '\\', '?', '#'])
+            && url::Url::parse(value).is_ok_and(|url| url.host_str().is_some())
+    })
 }
 // verus-boundary 3b54b4d82819cfb4d9ddf1fff63deaf2f8e739b757245c10e6b8c7ea6f3e1c7f Reads the keys of a serde_json object for the requested wire schema.
 fn keys_allowed(row: &Map<String, Value>, keys: &[&str]) -> bool {
@@ -392,7 +397,7 @@ pub struct Catalogs<'a> {
     reader: &'a dyn FixedCatalogReader,
 }
 impl<'a> Catalogs<'a> {
-    // verus-boundary e836a993a9c4723f4a33b41594d7ff4a20a7abcdcdc488f143a7d8bd1c03f17b Reads the index and candidate paths, applying accepts_pin and new_definition before constructing endpoint bindings.
+    // verus-boundary b8926197aac0c2868a709d856e568d7156b657e7ccd08f0c8f108f13b50a81fd Reads the index and candidate paths, applying id_step, accepts_pin and new_definition before constructing endpoint bindings.
     pub fn open(
         folder: &Path,
         checkouts: Option<&Path>,
@@ -411,10 +416,7 @@ impl<'a> Catalogs<'a> {
         let mut pins = BTreeMap::new();
         for (repo, value) in repos {
             let name = repo.strip_prefix(PREFIX).unwrap_or("");
-            let valid_name = !name.is_empty()
-                && name
-                    .bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+            let valid_name = name.bytes().fold(0, policy::id_step) == 1;
             let sha = value.as_str().unwrap_or("");
             if !policy::accepts_pin(valid_name, repo == MAIN, valid_oid(sha)) {
                 return Err(format!(
