@@ -1,0 +1,64 @@
+name: Release candidate binaries
+on:
+  push:
+    tags: ['v*-alpha.*']
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            platform: linux-x86_64
+          - runner: macos-15
+            platform: macos-aarch64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: verifier
+        uses: chrono-harness/chrono-harness-host-release@8cea129e9105f363eb08642ec98e13e6561afe22
+      - name: Verify the tagged development commit
+        env:
+          VERIFIER: ${{ steps.verifier.outputs.executable }}
+        run: test "$("$VERIFIER" check-pushed-tag "$GITHUB_REF_NAME" --prerelease)" = true
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: chrono-harness/chrono-harness-main
+          ref: b964c86a71bd19a0f78b648a61d928267d6ebfb2
+          path: entry
+          persist-credentials: false
+      - name: Build and use the release binary on the fixed entry catalog
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          cargo build --release --locked
+          target/release/chrono-spec --spec-dir entry/spec show main/coverage-claims | jq -e '.requirement.id == "main/coverage-claims"'
+          mkdir dist
+          cp target/release/chrono-spec "dist/chrono-spec-$PLATFORM"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ${{ matrix.platform }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 1
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish the verified preview assets
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum chrono-spec-linux-x86_64 chrono-spec-macos-aarch64 > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease --title "$GITHUB_REF_NAME" --generate-notes chrono-spec-linux-x86_64 chrono-spec-macos-aarch64 SHA256SUMS

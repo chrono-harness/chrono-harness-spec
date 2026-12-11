@@ -1,0 +1,187 @@
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use clap::{Args, Parser, Subcommand, ValueEnum};
+use serde_json::Value;
+
+mod catalog;
+mod catalog_policy;
+mod graph;
+mod release_policy;
+mod releases;
+
+#[derive(Parser)]
+#[command(version, about = "Query the fixed Chrono Harness product catalogs")]
+struct Cli {
+    /// Directory containing the entry repository's sources.json and catalog.json.
+    #[arg(long, default_value = "spec")]
+    spec_dir: PathBuf,
+    /// Read fixed Git objects from DIR/<product> instead of downloading catalogs.
+    #[arg(long)]
+    checkouts: Option<PathBuf>,
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// List products or the requirements owned by one product.
+    List { product: Option<String> },
+    /// Read the owner's definition of a requirement.
+    Show {
+        id: String,
+        #[arg(long, value_enum, default_value = "json")]
+        format: Format,
+    },
+    /// List a requirement's transitive prerequisites.
+    Needs { id: String },
+    /// List consumers affected by a requirement.
+    Impact { id: String },
+    /// Validate the fixed graph, optionally substituting proposed catalogs.
+    Check(CheckArgs),
+    /// Report deliveries at a published product tag.
+    Release { product: String, tag: String },
+    /// Find the releases that changed a requirement.
+    Versions { requirement: String },
+}
+
+#[derive(Args)]
+struct CheckArgs {
+    #[arg(long, num_args = 2, value_names = ["PRODUCT", "CATALOG"], action = clap::ArgAction::Append)]
+    candidate: Vec<String>,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum Format {
+    Json,
+    Text,
+}
+
+// verus-boundary 3ca10b1c7ee3481d0e1acaf0cf707c71ddcc94e15310009b0060b41e5dcbd41a Renders an already validated catalog row as the public text format.
+fn show_text(result: &Value) -> String {
+    let row = &result["requirement"];
+    let string = |key: &str| row[key].as_str().unwrap_or_default();
+    let strings = |key: &str| {
+        row[key]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+    };
+    let mut text = format!(
+        "{} ({})\n\n{}\n\n验收条件",
+        string("title"),
+        string("id"),
+        string("behavior")
+    );
+    for condition in strings("acceptance") {
+        text.push_str("\n- ");
+        text.push_str(condition);
+    }
+    if let Some(details) = row["details"].as_str() {
+        text.push_str("\n\n");
+        text.push_str(details);
+    }
+    let requires = strings("requires");
+    if !requires.is_empty() {
+        text.push_str("\n\n前置能力  ");
+        text.push_str(&requires.join(", "));
+    }
+    let evidence = strings("evidence");
+    if !evidence.is_empty() {
+        text.push_str("\n\n证据\n");
+        text.push_str(&evidence.join("\n"));
+    }
+    text
+}
+
+// verus-boundary 505642cfc3ee3a49b9eddf08304ec0fca6a2474eccd06471dd84af10dcb21674 Dispatches parsed CLI arguments to graph and release queries and encodes their typed results.
+fn execute(cli: Cli) -> Result<String, String> {
+    let candidates = match &cli.command {
+        Command::Check(args) => args
+            .candidate
+            .chunks_exact(2)
+            .map(|pair| (pair[0].clone(), PathBuf::from(&pair[1])))
+            .collect(),
+        _ => Vec::new(),
+    };
+    let sources = catalog::GitCatalogReader;
+    let mut catalogs = catalog::Catalogs::open(
+        &cli.spec_dir,
+        cli.checkouts.as_deref(),
+        &candidates,
+        &sources,
+    )?;
+    let result = match cli.command {
+        Command::List { product } => graph::query(&mut catalogs, "list", product.as_deref())?,
+        Command::Show { id, format } => {
+            let result = graph::query(&mut catalogs, "show", Some(&id))?;
+            if matches!(format, Format::Text) {
+                return Ok(show_text(&result));
+            }
+            result
+        }
+        Command::Needs { id } => graph::query(&mut catalogs, "needs", Some(&id))?,
+        Command::Impact { id } => graph::query(&mut catalogs, "impact", Some(&id))?,
+        Command::Check(_) => graph::query(&mut catalogs, "check", None)?,
+        Command::Release { product, tag } => {
+            releases::query(&mut catalogs, "release", &product, Some(&tag))?
+        }
+        Command::Versions { requirement } => {
+            releases::query(&mut catalogs, "versions", &requirement, None)?
+        }
+    };
+    serde_json::to_string_pretty(&result).map_err(|e| e.to_string())
+}
+
+// verus-boundary 1282ec4d30539e3aec1f1af8548e99412b91c00d2926d3ba178183319ff4db09 Maps clap input and query results to the process exit status and output streams.
+fn main() -> ExitCode {
+    match execute(Cli::parse()) {
+        Ok(output) => {
+            println!("{output}");
+            ExitCode::SUCCESS
+        }
+        Err(cause) => {
+            eprintln!("spec: {cause}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory;
+    use serde_json::json;
+
+    #[test]
+    fn supports_repeated_candidate_pairs_and_rejects_a_missing_path() {
+        Cli::command().debug_assert();
+        let cli = Cli::try_parse_from([
+            "chrono-spec",
+            "check",
+            "--candidate",
+            "a",
+            "one",
+            "--candidate",
+            "b",
+            "two",
+        ])
+        .unwrap();
+        let Command::Check(args) = cli.command else {
+            panic!("expected check")
+        };
+        assert_eq!(args.candidate, ["a", "one", "b", "two"]);
+        assert!(Cli::try_parse_from(["chrono-spec", "check", "--candidate", "a"]).is_err());
+    }
+
+    #[test]
+    fn text_show_includes_optional_fields_in_documented_order() {
+        let result = json!({"requirement":{"id":"a/b","title":"标题","behavior":"行为","acceptance":["甲","乙"],"details":"细节","requires":["c/d"],"evidence":["https://example.org"]}});
+        assert_eq!(
+            show_text(&result),
+            "标题 (a/b)\n\n行为\n\n验收条件\n- 甲\n- 乙\n\n细节\n\n前置能力  c/d\n\n证据\nhttps://example.org"
+        );
+    }
+}

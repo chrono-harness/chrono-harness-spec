@@ -6,19 +6,14 @@ trap 'rm -rf -- "$stage"' EXIT
 trap 'exit 1' HUP INT TERM
 
 mode=${1:-}
-output=${2:-}
 set -- --no-cheating --no-external-by-default --compile --edition=2021 \
     -o "$stage/template-setup" .chrono-harness/verification/template_setup.rs
 case "$mode" in
     ''|--write)
         mise exec -- verus "$@"
         ;;
-    --observe-linux)
-        mise exec -- python3 -B .chrono-harness/verification/observe_linux_link.py \
-            "${output:?missing Linux observation directory}" "$stage" "$@"
-        ;;
     *)
-        echo 'usage: sh .chrono-harness/verification/check.sh [--write | --observe-linux DIR]' >&2
+        echo 'usage: sh .chrono-harness/verification/check.sh [--write]' >&2
         exit 2
         ;;
 esac
@@ -27,7 +22,7 @@ esac
 "$stage/template-setup" --host-check > "$stage/check-template-host.sh"
 
 case "$mode" in
-    ''|--observe-linux)
+    '')
         "$stage/template-setup" --compare "$stage"
         ;;
     --write)

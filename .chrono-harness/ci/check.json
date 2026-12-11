@@ -35,6 +35,12 @@
           "test:rust-proof-policy-tests"
         ],
         "report_path": ".chrono-harness/state/rust-proof-policy/check.json"
+      },
+      "spec": {
+        "tests": [
+          "test:spec-tests"
+        ],
+        "report_path": ".chrono-harness/state/spec/check.json"
       }
     },
     "shared_operations": {}

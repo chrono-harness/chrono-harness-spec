@@ -47,6 +47,17 @@
       ],
       "context_path": ".chrono-harness/state/rust-proof-policy/event.json",
       "artifact_directory": ".chrono-harness/state/rust-proof-policy/"
+    },
+    "spec": {
+      "name": "Product SPEC CLI",
+      "runs_on": "ubuntu-24.04",
+      "timeout_minutes": 45,
+      "bootstrap": [
+        "sh",
+        ".chrono-harness/ci/bootstrap.sh"
+      ],
+      "context_path": ".chrono-harness/state/spec/event.json",
+      "artifact_directory": ".chrono-harness/state/spec/"
     }
   },
   "gather": {
@@ -87,7 +98,8 @@
   "full_contexts": {
     "collection": ".chrono-harness/state/collection/full-context.json",
     "units": {
-      "rust-proof-policy": ".chrono-harness/state/rust-proof-policy/full-context.json"
+      "rust-proof-policy": ".chrono-harness/state/rust-proof-policy/full-context.json",
+      "spec": ".chrono-harness/state/spec/full-context.json"
     },
     "worktree_origin": {
       "retained_inputs": ".chrono-harness/state/inputs/retained.json",

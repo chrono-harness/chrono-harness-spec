@@ -22,6 +22,10 @@
         {
           "kind": "test-execution",
           "to": "test:rust-proof-policy-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:spec-tests"
         }
       ],
       "verification": {
@@ -218,6 +222,10 @@
         {
           "kind": "test-execution",
           "to": "test:rust-proof-policy-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:spec-tests"
         }
       ],
       "verification": {
@@ -265,23 +273,9 @@
       "edges": []
     },
     {
-      "path": ".chrono-harness/verification/observe_linux_link.py",
-      "owner": "host",
-      "surface": "test",
-      "cost": "unmeasured",
-      "edges": []
-    },
-    {
       "path": ".chrono-harness/verification/template_setup.rs",
       "owner": "host",
       "surface": "judge-policy",
-      "cost": "unmeasured",
-      "edges": []
-    },
-    {
-      "path": ".chrono-harness/verification/test_observe_linux_link.py",
-      "owner": "host",
-      "surface": "test",
       "cost": "unmeasured",
       "edges": []
     },
@@ -470,6 +464,214 @@
       "path": "spec/catalog.json",
       "owner": "host",
       "surface": "documentation",
+      "cost": "unmeasured",
+      "edges": [],
+      "verification": {
+        "role": "data",
+        "roots": []
+      }
+    },
+    {
+      "path": "Cargo.toml",
+      "surface": "product",
+      "owner": "spec",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "project:spec"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:spec-tests"
+        }
+      ]
+    },
+    {
+      "path": "Cargo.lock",
+      "surface": "product",
+      "owner": "spec",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "project:spec"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:spec-tests"
+        }
+      ]
+    },
+    {
+      "path": "src/main.rs",
+      "surface": "product",
+      "owner": "spec",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "project:spec"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:spec-tests"
+        }
+      ]
+    },
+    {
+      "path": "src/catalog.rs",
+      "surface": "product",
+      "owner": "spec",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "project:spec"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:spec-tests"
+        }
+      ]
+    },
+    {
+      "path": "src/graph.rs",
+      "surface": "product",
+      "owner": "spec",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "project:spec"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:spec-tests"
+        }
+      ]
+    },
+    {
+      "path": "src/releases.rs",
+      "surface": "product",
+      "owner": "spec",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "project:spec"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:spec-tests"
+        }
+      ]
+    },
+    {
+      "path": "src/releases/github.rs",
+      "surface": "product",
+      "owner": "spec",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "project:spec"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:spec-tests"
+        }
+      ]
+    },
+    {
+      "path": "src/catalog_policy.rs",
+      "surface": "product",
+      "owner": "spec",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "project:spec"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:spec-tests"
+        }
+      ],
+      "verification": {
+        "role": "program",
+        "roots": [
+          {
+            "path": "src/catalog_policy.rs",
+            "operation": "verify.catalog"
+          }
+        ]
+      }
+    },
+    {
+      "path": "src/release_policy.rs",
+      "surface": "product",
+      "owner": "spec",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "project:spec"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:spec-tests"
+        }
+      ],
+      "verification": {
+        "role": "program",
+        "roots": [
+          {
+            "path": "src/release_policy.rs",
+            "operation": "verify.release"
+          }
+        ]
+      }
+    },
+    {
+      "path": "tests/fixtures/spec-release-github.json",
+      "surface": "test",
+      "owner": "spec-tests",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:spec-tests"
+        }
+      ]
+    },
+    {
+      "path": "src/releases/tests.rs",
+      "surface": "test",
+      "owner": "spec-tests",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:spec-tests"
+        }
+      ]
+    },
+    {
+      "path": ".gitignore",
+      "owner": "host",
+      "surface": "membership",
+      "cost": "unmeasured",
+      "edges": [],
+      "verification": {
+        "role": "data",
+        "roots": []
+      }
+    },
+    {
+      "path": ".github/workflows/release.yml",
+      "owner": "host",
+      "surface": "membership",
       "cost": "unmeasured",
       "edges": [],
       "verification": {
@@ -752,6 +954,16 @@
       ],
       "timeout_seconds": 30,
       "output_limit_bytes": 65536
+    },
+    "test:spec-tests": {
+      "operations": [
+        "validate.spec-rust",
+        "verify.catalog",
+        "verify.release",
+        "test.spec"
+      ],
+      "timeout_seconds": 900,
+      "output_limit_bytes": 4194304
     }
   },
   "cost_models": {
@@ -766,6 +978,10 @@
   "test_costs": [
     {
       "test": "rust-proof-policy-tests",
+      "cost": "unmeasured"
+    },
+    {
+      "test": "spec-tests",
       "cost": "unmeasured"
     }
   ]

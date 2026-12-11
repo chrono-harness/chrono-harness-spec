@@ -1,0 +1,282 @@
+use super::*;
+use sha1::{Digest, Sha1};
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::path::Path;
+
+const REPO: &str = "chrono-harness/chrono-harness-pr";
+const ID: &str = "pr/run-watch";
+const TAG: &str = "v0.1.22";
+const COMMIT: &str = "71714ad17d32301e0ca1f5cb3f59acbf5258fad2";
+
+struct NoDefinitions;
+impl FixedCatalogReader for NoDefinitions {
+    fn read(&self, _: &str, _: &str, _: Option<&Path>) -> Result<Vec<u8>> {
+        panic!("unexpected external definition")
+    }
+}
+
+struct Mock {
+    replies: RefCell<VecDeque<Result<Vec<u8>>>>,
+    calls: RefCell<Vec<Vec<String>>>,
+}
+impl Mock {
+    fn new(rows: Vec<Value>) -> Self {
+        Self {
+            replies: RefCell::new(
+                rows.into_iter()
+                    .map(|r| Ok(serde_json::to_vec(&r).unwrap()))
+                    .collect(),
+            ),
+            calls: Default::default(),
+        }
+    }
+}
+impl Github for Mock {
+    fn run(&self, args: &[&str]) -> Result<Vec<u8>> {
+        self.calls
+            .borrow_mut()
+            .push(args.iter().map(|s| (*s).to_owned()).collect());
+        self.replies
+            .borrow_mut()
+            .pop_front()
+            .expect("unexpected request")
+    }
+}
+
+fn metadata() -> Value {
+    serde_json::from_str(include_str!(
+        "../../tests/fixtures/spec-release-github.json"
+    ))
+    .unwrap()
+}
+
+fn catalog() -> Value {
+    json!({"schema":1,"repository":REPO,
+        "requirements":[{"id":ID,"title":"Read selected run","text":"Read the job result","requires":[]}],
+        "deliveries":[{"requirement":ID,"tag":TAG,"state":"ready","change":"fixed","evidence":["https://example.com/result"]}]})
+}
+
+fn graphql(values: Value) -> Value {
+    json!({"data":{"repository":values}})
+}
+
+fn oid(raw: &str) -> String {
+    let bytes = format!("blob {}\0{}", raw.len(), raw);
+    format!("{:x}", Sha1::digest(bytes.as_bytes()))
+}
+
+#[test]
+fn unknown_draft_and_denied_release_do_not_read_git_objects() {
+    let mut draft = metadata();
+    draft["draft"] = json!(true);
+    let gh = Mock::new(vec![draft]);
+    gh.replies.borrow_mut().extend([
+        Err("gh: missing (HTTP 404)".into()),
+        Err("gh: denied (HTTP 403)".into()),
+    ]);
+    for status in ["draft", "unknown"] {
+        let got = release(&gh, &NoDefinitions, REPO, &catalog(), TAG).unwrap();
+        assert_eq!(got["publication"], status);
+        assert_eq!(got["declarations"], catalog()["deliveries"]);
+        assert_eq!(got["changes"], json!([]));
+    }
+    assert!(
+        release(&gh, &NoDefinitions, REPO, &catalog(), TAG)
+            .unwrap_err()
+            .contains("403")
+    );
+    assert_eq!(gh.calls.borrow().len(), 3);
+    assert!(
+        gh.calls
+            .borrow()
+            .iter()
+            .all(|c| c == &[format!("repos/{REPO}/releases/tags/{TAG}")])
+    );
+}
+
+#[test]
+fn direct_release_peels_annotated_tag_and_reads_bound_catalog() {
+    use base64::Engine;
+    let doc = catalog();
+    let text = doc.to_string();
+    let hash = oid(&text);
+    let ann = "a".repeat(40);
+    let tree = "b".repeat(40);
+    let gh = Mock::new(vec![
+        metadata(),
+        json!({"ref":format!("refs/tags/{TAG}"),"object":{"type":"tag","sha":ann}}),
+        json!({"sha":ann,"object":{"type":"commit","sha":COMMIT}}),
+        json!({"truncated":false,"tree":[{"type":"tree","path":"spec","sha":tree}]}),
+        json!({"truncated":false,"tree":[{"type":"blob","mode":"100644","path":"catalog.json","sha":hash}]}),
+        json!({"encoding":"base64","content":base64::engine::general_purpose::STANDARD.encode(text)}),
+    ]);
+    let report = release(&gh, &NoDefinitions, REPO, &doc, TAG).unwrap();
+    assert_eq!(report["commit"], COMMIT);
+    assert_eq!(report["changes"], doc["deliveries"]);
+    assert_eq!(report["publication"], "stable");
+    assert_eq!(
+        gh.calls.borrow()[3],
+        [format!("repos/{REPO}/git/trees/{COMMIT}")]
+    );
+    assert_eq!(
+        gh.calls.borrow()[5],
+        [format!("repos/{REPO}/git/blobs/{hash}")]
+    );
+}
+
+#[test]
+fn historical_and_preview_require_their_own_evidence() {
+    let mut doc = catalog();
+    doc["deliveries"][0]["state"] = json!("historical");
+    doc["deliveries"][0]["source_commit"] = json!(COMMIT);
+    let got = evaluate(
+        REPO,
+        &doc,
+        TAG,
+        Some(&metadata()),
+        Some(COMMIT),
+        &Snapshot::Absent,
+    )
+    .unwrap();
+    assert_eq!(got["coverage"], "historical-records");
+    assert_eq!(got["changes"], doc["deliveries"]);
+    doc["deliveries"][0]["source_commit"] = json!("f".repeat(40));
+    assert!(
+        evaluate(
+            REPO,
+            &doc,
+            TAG,
+            Some(&metadata()),
+            Some(COMMIT),
+            &Snapshot::Absent
+        )
+        .unwrap_err()
+        .contains("historical commit")
+    );
+    let mut doc = catalog();
+    let preview = "v0.1.22-alpha.1";
+    let mut plan = doc["deliveries"][0].clone();
+    plan["tag"] = json!(preview);
+    plan["state"] = json!("planned");
+    doc["deliveries"].as_array_mut().unwrap().push(plan.clone());
+    let mut meta = metadata();
+    meta["prerelease"] = json!(true);
+    meta["tag_name"] = json!(preview);
+    meta["html_url"] = json!(format!("https://github.com/{REPO}/releases/tag/{preview}"));
+    let snap = Snapshot::Catalog(Arc::new(doc.clone()));
+    let report = evaluate(REPO, &doc, preview, Some(&meta), Some(COMMIT), &snap).unwrap();
+    assert_eq!(report["changes"], json!([]));
+    assert_eq!(report["plans"], json!([plan]));
+    meta["prerelease"] = json!(false);
+    assert!(evaluate(REPO, &doc, preview, Some(&meta), Some(COMMIT), &snap).is_err());
+}
+
+#[test]
+fn shared_tags_read_one_commit_and_one_blob_and_invalid_catalogs_remain_per_tag() {
+    let preview = "v0.1.22-alpha.1";
+    let mut preview_meta = metadata();
+    preview_meta["prerelease"] = json!(true);
+    preview_meta["tag_name"] = json!(preview);
+    preview_meta["html_url"] = json!(format!("https://github.com/{REPO}/releases/tag/{preview}"));
+    let newer = "v0.1.23";
+    let mut new_meta = metadata();
+    new_meta["tag_name"] = json!(newer);
+    new_meta["html_url"] = json!(format!("https://github.com/{REPO}/releases/tag/{newer}"));
+    new_meta["target_commitish"] = json!("f".repeat(40));
+    let new_commit = "f".repeat(40);
+    let raw = "{}";
+    let hash = oid(raw);
+    let mut new = catalog();
+    new["deliveries"][0]["tag"] = json!(newer);
+    let new_raw = new.to_string();
+    let new_hash = oid(&new_raw);
+    let gh = Mock::new(vec![]);
+    let listing = [metadata(), preview_meta, new_meta]
+        .map(|x| x.to_string())
+        .join("\n");
+    gh.replies.borrow_mut().push_back(Ok(listing.into_bytes()));
+    let commit = |oid: &str| json!({"__typename":"Commit","oid":oid});
+    let tree = |oid: &str| json!({"__typename":"Tree","entries":[{"name":"catalog.json","mode":0o100644,"oid":oid}]});
+    let blob = |oid: &str, text: &str| json!({"__typename":"Blob","oid":oid,"isTruncated":false,"text":text});
+    let blobs = if hash < new_hash {
+        [blob(&hash, raw), blob(&new_hash, &new_raw)]
+    } else {
+        [blob(&new_hash, &new_raw), blob(&hash, raw)]
+    };
+    for obj in [
+        json!({"q0":commit(COMMIT),"q1":commit(COMMIT),"q2":commit(&new_commit)}),
+        json!({"q0":tree(&hash),"q1":tree(&new_hash)}),
+        json!({"q0":blobs[0],"q1":blobs[1]}),
+    ] {
+        gh.replies
+            .borrow_mut()
+            .push_back(Ok(graphql(obj).to_string().into_bytes()));
+    }
+    let report = versions(&gh, &NoDefinitions, REPO, &catalog(), ID).unwrap();
+    assert_eq!(report["versions"].as_array().unwrap().len(), 1);
+    assert_eq!(report["versions"][0]["tag"], newer);
+    assert_eq!(report["unverified_releases"].as_array().unwrap().len(), 2);
+    assert_eq!(report["unverified_releases"][0]["changes"], json!([]));
+    assert!(report["unverified_releases"][0].get("plans").is_none());
+    assert!(report["versions"][0].get("declarations").is_none());
+    assert_eq!(report["releases_without_catalog"], 0);
+    let calls = gh.calls.borrow();
+    assert_eq!(calls.len(), 4);
+    assert_eq!(calls[0][0], "--paginate");
+    assert_eq!(calls[1][2].matches("refs/tags/").count(), 3);
+    assert_eq!(calls[2][2].matches(":spec").count(), 2);
+    assert_eq!(calls[3][2].matches(&hash).count(), 1);
+}
+
+#[test]
+fn partial_listing_and_graphql_errors_are_reported() {
+    let gh = Mock::new(vec![]);
+    gh.replies
+        .borrow_mut()
+        .push_back(Err("page 2: HTTP 503".into()));
+    assert!(
+        versions(&gh, &NoDefinitions, REPO, &catalog(), ID)
+            .unwrap_err()
+            .contains("503")
+    );
+    gh.replies
+        .borrow_mut()
+        .push_back(Ok(metadata().to_string().into_bytes()));
+    gh.replies.borrow_mut().push_back(Ok(
+        json!({"errors":[{"message":"denied"}],"data":{"repository":{"q0":null}}})
+            .to_string()
+            .into_bytes(),
+    ));
+    assert!(
+        versions(&gh, &NoDefinitions, REPO, &catalog(), ID)
+            .unwrap_err()
+            .contains("denied")
+    );
+}
+
+#[test]
+fn incomplete_trees_wrong_tag_refs_and_mutated_blobs_are_errors() {
+    let gh = Mock::new(vec![json!({"truncated":true,"tree":[]})]);
+    assert!(
+        github::catalog_at(&gh, &NoDefinitions, REPO, COMMIT)
+            .unwrap_err()
+            .contains("incomplete")
+    );
+    let gh = Mock::new(vec![json!({"ref":"refs/tags/v0.1.21"})]);
+    assert!(
+        github::tag_commit(&gh, REPO, TAG, TAG)
+            .unwrap_err()
+            .contains("expected refs/tags/")
+    );
+    let gh = Mock::new(vec![
+        json!({"truncated":false,"tree":[{"type":"tree","path":"spec","sha":COMMIT}]}),
+        json!({"truncated":false,"tree":[{"type":"blob","mode":"100644","path":"catalog.json","sha":COMMIT}]}),
+        json!({"encoding":"base64","content":"e30="}),
+    ]);
+    assert!(
+        github::catalog_at(&gh, &NoDefinitions, REPO, COMMIT)
+            .unwrap_err()
+            .contains("identity mismatch")
+    );
+}

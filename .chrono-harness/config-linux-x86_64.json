@@ -161,8 +161,10 @@
     "tool": "git"
   },
   "input_closure": {
-    "status": "declared-complete",
-    "unresolved": [],
+    "status": "incomplete",
+    "unresolved": [
+      "The native Rust test compiler, SDK and Cargo dependencies are not captured as a complete input closure."
+    ],
     "bindings": [
       {
         "id": "execute-registration",
@@ -305,6 +307,25 @@
           "tool:chrono-judge-registration",
           "input:installed-registration"
         ]
+      },
+      {
+        "id": "spec-proofs",
+        "consumer": "project:spec",
+        "kind": "registered-tool-execution",
+        "inputs": [
+          "tool:verus",
+          "input:proof-verus-launcher"
+        ]
+      },
+      {
+        "id": "spec-native-tests",
+        "consumer": "project:spec-tests",
+        "kind": "registered-tool-execution",
+        "inputs": [
+          "tool:cargo",
+          "tool:chrono-judge-registration",
+          "input:installed-registration"
+        ]
       }
     ]
   },
@@ -434,6 +455,15 @@
         "--version"
       ],
       "expected_version": "Verus\n  Version: 0.2026.04.24.f8e1704\n  Profile: release\n  Platform: linux_x86_64\n  Toolchain: 1.95.0-x86_64-unknown-linux-gnu"
+    },
+    {
+      "id": "cargo",
+      "program": "cargo",
+      "resolution": "PATH-once",
+      "version_argv": [
+        "--version"
+      ],
+      "expected_version": null
     }
   ],
   "semantic_fields": [],
@@ -500,6 +530,12 @@
           "test:rust-proof-policy-tests"
         ],
         "report_path": ".chrono-harness/state/rust-proof-policy/check.json"
+      },
+      "spec": {
+        "tests": [
+          "test:spec-tests"
+        ],
+        "report_path": ".chrono-harness/state/spec/check.json"
       }
     },
     "shared_operations": {},
