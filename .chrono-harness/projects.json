@@ -61,10 +61,10 @@
             "2",
             "--output-json",
             "--compile",
-            "--emit=link={operation_state}/catalog.rlib,dep-info={operation_state}/catalog.rlib.d",
+            "--emit=link={operation_state}/verify.catalog.rlib,dep-info={operation_state}/verify.catalog.rlib.d",
             "src/catalog_policy.rs",
             "-o",
-            "{operation_state}/catalog.rlib",
+            "{operation_state}/verify.catalog.rlib",
             "-Zchecksum-hash-algorithm=sha256"
           ],
           "output_contract": {
@@ -83,10 +83,10 @@
             "2",
             "--output-json",
             "--compile",
-            "--emit=link={operation_state}/release.rlib,dep-info={operation_state}/release.rlib.d",
+            "--emit=link={operation_state}/verify.release.rlib,dep-info={operation_state}/verify.release.rlib.d",
             "src/release_policy.rs",
             "-o",
-            "{operation_state}/release.rlib",
+            "{operation_state}/verify.release.rlib",
             "-Zchecksum-hash-algorithm=sha256"
           ],
           "output_contract": {
