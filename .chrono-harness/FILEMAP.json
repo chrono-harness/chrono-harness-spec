@@ -993,7 +993,7 @@
       "to": "project:spec"
     },
     {
-      "from": "tool:cargo",
+      "from": "tool:rustup",
       "kind": "runtime-input",
       "to": "project:spec-tests"
     },

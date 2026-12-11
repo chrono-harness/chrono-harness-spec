@@ -104,8 +104,11 @@
       "actions": {
         "execute": {
           "operation": "test.spec",
-          "tool": "cargo",
+          "tool": "rustup",
           "argv": [
+            "run",
+            "1.95.0",
+            "cargo",
             "test",
             "--locked",
             "--target-dir",

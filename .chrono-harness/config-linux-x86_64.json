@@ -321,7 +321,7 @@
         "consumer": "project:spec-tests",
         "kind": "registered-tool-execution",
         "inputs": [
-          "tool:cargo",
+          "tool:rustup",
           "tool:chrono-judge-registration",
           "input:installed-registration"
         ]
@@ -456,10 +456,13 @@
       "expected_version": "Verus\n  Version: 0.2026.04.24.f8e1704\n  Profile: release\n  Platform: linux_x86_64\n  Toolchain: 1.95.0-x86_64-unknown-linux-gnu"
     },
     {
-      "id": "cargo",
-      "program": "cargo",
+      "id": "rustup",
+      "program": "rustup",
       "resolution": "PATH-once",
       "version_argv": [
+        "run",
+        "1.95.0",
+        "cargo",
         "--version"
       ],
       "expected_version": "cargo 1.95.0 (f2d3ce0bd 2026-03-21)"
