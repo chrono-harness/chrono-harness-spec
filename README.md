@@ -2,7 +2,7 @@
 
 Query Chrono Harness capability contracts, their dependency graph and published changes. Each product owns its catalog. The organization entry repository owns the fixed index in `spec/sources.json`. [中文](README.zh-CN.md)
 
-Build the executable with `cargo build --release --locked`. Run it in a checkout of chrono-harness-main or pass `--spec-dir DIR` to select the directory containing its catalog and fixed index.
+Build the chrono-spec executable with `cargo build --release --locked`. Run it in a checkout of chrono-harness-main or pass `--spec-dir DIR` to select the directory containing its catalog and fixed index.
 
 ```sh
 chrono-spec list
