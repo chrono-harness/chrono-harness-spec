@@ -89,8 +89,7 @@
         ".chrono-harness/",
         ".github/workflows/file-checks.yml",
         ".config/mise/conf.d/"
-      ],
-      "evidence_directory": ".chrono-harness/state/detection/"
+      ]
     },
     "evidence_retention_days": 1
   }
