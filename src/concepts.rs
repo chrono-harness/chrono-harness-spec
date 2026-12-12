@@ -84,6 +84,91 @@ fn label(value: &Value) -> String {
 }
 
 impl Snapshot {
+    // verus-boundary 414751ee255f429221982d09654e8f6539fc92cf9b6c4b164fab99f8a2f6e315 Indexes the supplied operation records and renders the certified prefix and closed witnesses with their source locators.
+    fn plan(&self) -> Result<Value> {
+        use crate::catalog_policy::{consume_predecessor, valid_cycle, valid_order};
+        let names: Vec<_> = self
+            .nodes
+            .iter()
+            .filter(|(_, v)| v["kind"] == "operation")
+            .map(|(k, _)| k)
+            .collect();
+        let n = names.len();
+        if n == 0 {
+            return Err("plan requires operation records".into());
+        }
+        let mut waits = vec![Vec::new(); n];
+        let mut consumers = vec![Vec::new(); n];
+        let mut edges = Vec::new();
+        let mut reasons = Vec::new();
+        for (a, rel, b, loc) in &self.edges {
+            if rel != "waits" {
+                continue;
+            }
+            let index = |id: &String| {
+                names
+                    .binary_search(&id)
+                    .map_err(|_| format!("{loc}: expected operation {id}"))
+            };
+            let (c, p) = (index(a)?, index(b)?);
+            waits[c].push(edges.len());
+            consumers[p].push(c);
+            edges.push((c, p));
+            reasons.push(json!({"consumer":a,"producer":b,"source":loc}));
+        }
+        let mut pending: Vec<_> = waits.iter().map(Vec::len).collect();
+        let mut ready: VecDeque<_> = (0..n).filter(|&i| pending[i] == 0).collect();
+        let mut pos = vec![n; n];
+        let mut order = Vec::new();
+        while let Some(p) = ready.pop_front() {
+            pos[p] = order.len();
+            order.push(names[p]);
+            for &i in &consumers[p] {
+                pending[i] = consume_predecessor(pending[i]).ok_or("unexpected wait counter")?;
+                if pending[i] == 0 {
+                    ready.push_back(i);
+                }
+            }
+        }
+        if !valid_order(&edges, &pos, n) {
+            return Err("invalid plan prefix".into());
+        }
+
+        // Pick one unsatisfied edge per residual vertex. Following these edges
+        // reaches a closed witness or a branch already explained by one.
+        let mut seen = vec![false; n];
+        let mut blocked = Vec::new();
+        let mut cycles = Vec::new();
+        for start in 0..n {
+            if pos[start] != n || seen[start] {
+                continue;
+            }
+            let mut path = Vec::new();
+            let mut at = start;
+            while !seen[at] {
+                seen[at] = true;
+                let &edge = waits[at]
+                    .iter()
+                    .find(|&&e| pos[edges[e].1] == n)
+                    .ok_or("unexplained blocked operation")?;
+                blocked.push(&reasons[edge]);
+                path.push(edge);
+                at = edges[edge].1;
+            }
+            if let Some(first) = path.iter().position(|&e| edges[e].0 == at) {
+                let witness = &path[first..];
+                if !valid_cycle(&edges, witness) {
+                    return Err("broken cycle witness".into());
+                }
+                cycles.push(witness.iter().map(|&i| &reasons[i]).collect::<Vec<_>>());
+            }
+        }
+        Ok(
+            json!({"schema":"chrono-plan/v1","status":if blocked.is_empty(){"ready"}else{"blocked"},
+                   "order":order,"blocked":blocked,"cycles":cycles,"waits":reasons}),
+        )
+    }
+
     // verus-boundary 7d05511ebcfd2d2fd1b912f542f50da9437e8b4a123355ca11623e2f98c4ccc8 Maps catalog rows to revision-qualified identifiers and JSON pointers.
     fn catalog(&mut self, repo: &str, revision: &str, doc: &Value) -> Result<()> {
         for (index, row) in list(doc, "requirements")?.iter().enumerate() {
@@ -247,7 +332,7 @@ impl Snapshot {
     }
 }
 
-// verus-boundary 6103d7b4a73a0cfe30a6f78e0675db40a7a75c36e0753eadd3d248a169533396 Loads requested fixed catalogs and explicit input fragments. Failures remain visible in the returned scope.
+// verus-boundary e95154e27910390519b34593fbbf069f5d74a1ce70800c763a3585a779318e3e Loads requested fixed catalogs and explicit input fragments. Failures remain visible in the returned scope.
 pub fn query(catalogs: &mut Catalogs<'_>, opts: &Options) -> Result<Value> {
     for r in &opts.relation {
         if !LINKS.contains(&r.as_str()) {
@@ -264,18 +349,93 @@ pub fn query(catalogs: &mut Catalogs<'_>, opts: &Options) -> Result<Value> {
             }
         }
     }
-    for path in &opts.fragment {
+    fragments(&mut snapshot, &opts.fragment)?;
+    snapshot.select(opts)
+}
+
+// verus-boundary 2c0962f137c22687a5664e29ea85a1593639a5e3c9d2b6c41ff7626fca78f491 Joins the explicitly requested fragment files with duplicate-key checks and path diagnostics.
+fn fragments(snapshot: &mut Snapshot, paths: &[PathBuf]) -> Result<()> {
+    for path in paths {
         let data = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
         unique_json(&data)
             .and_then(|v| snapshot.fragment(&v))
             .map_err(|e| format!("{}: {e}", path.display()))?;
     }
-    snapshot.select(opts)
+    Ok(())
+}
+
+// verus-boundary 9447c6a47b3ca2666ec8b17278184e0a26202e5cfa1830e3bb2f3bd29cbcd091 Reads whole operation fragments without a directional graph filter.
+pub fn plan(paths: &[PathBuf]) -> Result<Value> {
+    let mut snapshot = Snapshot::default();
+    fragments(&mut snapshot, paths)?;
+    snapshot.plan()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn ops(pairs: &[(usize, usize)]) -> Snapshot {
+        let mut v = doc();
+        let stages = ["build", "test", "release", "run", "check"];
+        let id = |i: usize| format!("ci@{REV}:operation:{}:one:op{i}", stages[i]);
+        for (i, stage) in stages.iter().enumerate() {
+            v["nodes"].as_array_mut().unwrap().push(json!({"kind":"operation","key":format!("op{i}"),"stage":stage,"instance":"one","source":"plan"}));
+        }
+        for (a, b) in pairs {
+            v["edges"].as_array_mut().unwrap().push(json!({"from":id(*a),"to":id(*b),"relation":"waits","source":format!("plan result [out/{b}]")}));
+        }
+        let mut s = Snapshot::default();
+        s.fragment(&v).unwrap();
+        s
+    }
+    #[test]
+    fn only_actual_waits_block_their_dependents() {
+        for pairs in [
+            vec![(0, 0)],
+            vec![(0, 1), (1, 0)],
+            vec![(0, 1), (1, 2), (2, 0)],
+        ] {
+            let mut links = pairs.clone();
+            links.push((3, 0));
+            let p = ops(&links).plan().unwrap();
+            assert_eq!(p["status"], "blocked");
+            assert_eq!(p["blocked"].as_array().unwrap().len(), pairs.len() + 1);
+            let cycle = p["cycles"][0].as_array().unwrap();
+            assert_eq!(cycle.len(), pairs.len());
+            for (i, edge) in cycle.iter().enumerate() {
+                assert!(edge["source"].as_str().unwrap().contains("result [out/"));
+                assert_eq!(edge["producer"], cycle[(i + 1) % cycle.len()]["consumer"]);
+            }
+            assert!(
+                p["order"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|op| op.as_str().unwrap().ends_with(":op4"))
+            );
+        }
+    }
+    #[test]
+    fn extracting_a_shared_producer_unblocks_both_builds() {
+        let s = ops(&[(0, 2), (1, 2)]);
+        let p = s.plan().unwrap();
+        assert_eq!(p["status"], "ready");
+        assert_eq!(p["order"].as_array().unwrap().len(), 5);
+        let pos = |k: &str| {
+            p["order"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .position(|s| s.as_str().unwrap().ends_with(k))
+                .unwrap()
+        };
+        assert!(pos(":op2") < pos(":op0") && pos(":op2") < pos(":op1"));
+        let mut s = ops(&[(0, 2)]);
+        s.nodes.retain(|k, _| !k.ends_with(":op2"));
+        assert!(s.plan().unwrap_err().contains("op2"));
+        assert!(!crate::catalog_policy::valid_order(&[(1, 0)], &[1, 0], 2));
+        assert!(!crate::catalog_policy::valid_cycle(&[(1, 0)], &[0]));
+    }
     const REV: &str = "1111111111111111111111111111111111111111";
     fn doc() -> Value {
         let a = format!("ci@{REV}:source:dev:one:a");

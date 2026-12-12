@@ -22,6 +22,12 @@ mise exec -- chrono-spec versions pr/run-watch
 
 边用 `from`、`to` 指向完整的固定身份，至少一端是本片段所属仓库和提交的扩展节点。`source` 写原件定位，`relation` 表达 references、implements、checks、produces、consumes、waits、supports、refutes、supersedes、adopts 或 decides。条款的 requires 和 acceptance 由目录提供。只有 requires 前置可沿同类边查询传递依赖。片段来自调用方，不能据此授予权限或启动操作。
 
+## 哪些操作现在可以执行
+
+`chrono-spec plan --fragment plan.json` 可重复传入完整的操作片段。计划生产者负责列齐操作和未就绪产物，并在 `waits` 的 source 写明产物与原件位置。两个端点都必须是固定的 operation，由消费者指向生产者。计划查询不裁剪阶段。已具备的工具用 consumes 连接，文档互引和反查均不参与排序。
+
+退出 0 时返回全部操作顺序。退出 1 时只可继续 order 内的操作。blocked 为每个受阻操作指向一个尚未满足的前提，沿链可达 cycles 中逐边闭合的见证。waits 保留全部等待边。比如两个构建各等对方的接口时，把接口抽到一个无前置的库，再让双方分别等它，二者便可独立构建。输入缺项或端点类型不符退出 2。声明范围的完整性由计划生产者保证。
+
 ## 判断一项结论能否复用
 
 接收方用独立维护的政策文件限定目标。下面的 `policy.json` 要求读者按指定版本的报告决定是否复用。生产者名称只代表接收方已经确认的来源身份。

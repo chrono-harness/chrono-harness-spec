@@ -26,6 +26,17 @@
       "evidence": ["https://github.com/chrono-harness/chrono-harness-spec/issues/24", "https://github.com/chrono-harness/chrono-harness-spec/issues/25"]
     },
     {
+      "id": "spec/wait-order",
+      "title": "解释实际等待的顺序与互锁",
+      "behavior": "plan 读取完整操作片段，按 waits 排序并解释不能执行的分支。",
+      "acceptance": [
+        "跨阶段真环、自环和相互等待均返回闭合见证及来源，保留独立操作顺序。",
+        "已具备工具、文档互引和反查不新增等待。缺少操作身份时拒绝生成顺序。"
+      ],
+      "requires": ["spec/concept-graph"],
+      "evidence": ["https://github.com/chrono-harness/chrono-harness-spec/issues/26"]
+    },
+    {
       "id": "spec/claim-assessment",
       "title": "按使用目的核对依据与反证",
       "behavior": "assess 根据接收方政策和已认证的观测记录，在固定时点给出命题状态、完整依据、缺失前提及模拟撤销的影响。",

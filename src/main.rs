@@ -42,6 +42,11 @@ enum Command {
     Impact { id: String },
     /// Trace typed relationships in a fixed snapshot and explicit host fragments.
     Graph(concepts::Options),
+    /// Order executable operations and explain blocked branches.
+    Plan {
+        #[arg(long, required = true)]
+        fragment: Vec<PathBuf>,
+    },
     /// Evaluate a fixed receiver policy against separately acquired observations.
     Assess(evidence::Options),
     /// Decide whether a finite set of alternatives still needs investigation.
@@ -105,8 +110,20 @@ fn show_text(result: &Value) -> String {
     text
 }
 
-// verus-boundary d6c70da1fa63f3ded1a4fe83983ef13bd3402d6ddea79059c0e7b05f4c3538c2 Dispatches parsed CLI arguments to graph and release queries and encodes their typed results.
-fn execute(cli: Cli) -> Result<String, String> {
+// verus-boundary 93b8377a5c68fa44e1a449f325a11f51daa0a6af6ee568823b784d971895cbc9 Dispatches parsed CLI arguments to graph and release queries and encodes their typed results.
+fn execute(cli: Cli) -> Result<(String, ExitCode), String> {
+    if let Command::Plan { fragment } = &cli.command {
+        let plan = concepts::plan(fragment)?;
+        let status = if plan["status"] == "blocked" {
+            ExitCode::FAILURE
+        } else {
+            ExitCode::SUCCESS
+        };
+        return Ok((
+            serde_json::to_string_pretty(&plan).map_err(|e| e.to_string())?,
+            status,
+        ));
+    }
     let candidates = match &cli.command {
         Command::Check(args) => args
             .candidate
@@ -127,13 +144,14 @@ fn execute(cli: Cli) -> Result<String, String> {
         Command::Show { id, format } => {
             let result = graph::query(&mut catalogs, "show", Some(&id))?;
             if matches!(format, Format::Text) {
-                return Ok(show_text(&result));
+                return Ok((show_text(&result), ExitCode::SUCCESS));
             }
             result
         }
         Command::Needs { id } => graph::query(&mut catalogs, "needs", Some(&id))?,
         Command::Impact { id } => graph::query(&mut catalogs, "impact", Some(&id))?,
         Command::Graph(options) => concepts::query(&mut catalogs, &options)?,
+        Command::Plan { .. } => unreachable!(),
         Command::Assess(options) => evidence::query(&options)?,
         Command::Decide(options) => decision::query(&options)?,
         Command::Check(_) => graph::query(&mut catalogs, "check", None)?,
@@ -144,15 +162,17 @@ fn execute(cli: Cli) -> Result<String, String> {
             releases::query(&mut catalogs, "versions", &requirement, None)?
         }
     };
-    serde_json::to_string_pretty(&result).map_err(|e| e.to_string())
+    serde_json::to_string_pretty(&result)
+        .map(|s| (s, ExitCode::SUCCESS))
+        .map_err(|e| e.to_string())
 }
 
-// verus-boundary 1282ec4d30539e3aec1f1af8548e99412b91c00d2926d3ba178183319ff4db09 Maps clap input and query results to the process exit status and output streams.
+// verus-boundary 6344ec2af264cb62c232357b3ad45d0877b8635568afe721300d4c6316fd4778 Maps clap input and query results to the process exit status and output streams.
 fn main() -> ExitCode {
     match execute(Cli::parse()) {
-        Ok(output) => {
+        Ok((output, status)) => {
             println!("{output}");
-            ExitCode::SUCCESS
+            status
         }
         Err(cause) => {
             eprintln!("spec: {cause}");
