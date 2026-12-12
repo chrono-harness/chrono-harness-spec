@@ -393,11 +393,12 @@ pub struct Catalogs<'a> {
     checkouts: Option<PathBuf>,
     candidates: BTreeMap<String, PathBuf>,
     pub pins: BTreeMap<String, String>,
+    pub hosts: BTreeMap<String, String>,
     loaded: BTreeMap<String, Value>,
     reader: &'a dyn FixedCatalogReader,
 }
 impl<'a> Catalogs<'a> {
-    // verus-boundary b8926197aac0c2868a709d856e568d7156b657e7ccd08f0c8f108f13b50a81fd Reads the index and candidate paths, applying id_step, accepts_pin and new_definition before constructing endpoint bindings.
+    // verus-boundary cc9ff2921cf034a97da75faa98c82f64759ef06f76adc0f064e4cd5bbe9b3231 Decodes the host locale map alongside the repository pins and the selected catalog overrides.
     pub fn open(
         folder: &Path,
         checkouts: Option<&Path>,
@@ -425,6 +426,18 @@ impl<'a> Catalogs<'a> {
             }
             pins.insert(repo.clone(), sha.to_owned());
         }
+        let mut hosts = BTreeMap::new();
+        if let Some(value) = doc.get("hosts") {
+            for (repo, locale) in value
+                .as_object()
+                .ok_or("expected hosts object in sources.json")?
+            {
+                if !pins.contains_key(repo) || !matches!(locale.as_str(), Some("zh-CN" | "en")) {
+                    return Err(format!("unbound host or invalid locale for {repo}"));
+                }
+                hosts.insert(repo.clone(), locale.as_str().unwrap().to_owned());
+            }
+        }
         let mut overrides = BTreeMap::new();
         for (product, path) in candidates {
             let repo = format!("{PREFIX}{product}");
@@ -443,6 +456,7 @@ impl<'a> Catalogs<'a> {
             checkouts: checkouts.map(Path::to_owned),
             candidates: overrides,
             pins,
+            hosts,
             loaded: BTreeMap::new(),
             reader,
         })
