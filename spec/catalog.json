@@ -38,6 +38,17 @@
       "evidence": ["https://github.com/chrono-harness/chrono-harness-spec/issues/28", "https://github.com/chrono-harness/chrono-harness-spec/issues/29"]
     },
     {
+      "id": "spec/decision-window",
+      "title": "判定继续调查是否影响允许行动",
+      "behavior": "decide 对用户声明的有限联合情形和已满足的硬前提，比较首选行动，返回停止、取证或保留未决。",
+      "acceptance": [
+        "允许全部情形一致才能停止，不完整范围及预算耗尽不能授权缺少证据的行动。",
+        "当首选不同，返回能区分行动的一对情形。按相同工作量的剩余预算选择可取得的最低已知成本事实。"
+      ],
+      "requires": ["spec/claim-assessment"],
+      "evidence": ["https://github.com/chrono-harness/chrono-harness-spec/issues/30"]
+    },
+    {
       "id": "spec/release-queries",
       "title": "从公开发行追溯产品的实际变更",
       "behavior": "release 按固定标签查询，versions 从具体能力反查正式版、预览及有依据的历史记录。",

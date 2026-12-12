@@ -21,14 +21,14 @@ pub struct Options {
     withdraw: Vec<String>,
 }
 
-// verus-boundary d2381e6ec149b9dfe50f78b06b0b37afecf2ee3f1bbfab04dbd496e8585da96e Reads the caller's selected policy and original observations with duplicate-key rejection.
-fn file(path: &Path) -> Result<Value> {
+// verus-boundary 6d445a371d74f63ba4083e001aee6c54cc1c8ab7461f83fb471d135e6d481feb Reads the caller's selected policy and original observations with duplicate-key rejection.
+pub(crate) fn file(path: &Path) -> Result<Value> {
     let data = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
     unique_json(&data).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-// verus-boundary a7d00bbee9f63bdd3939df15c7e189b6b3f89b92e5d02905f6d33ecb131dfa53 Reads one mandatory protocol identifier.
-fn name<'a>(v: &'a Value, field: &str) -> Result<&'a str> {
+// verus-boundary 7742653674dfd0ad667ad298e30f2fa66e45932dbbd02d4a28c20d35f671f02a Reads one mandatory protocol identifier.
+pub(crate) fn name<'a>(v: &'a Value, field: &str) -> Result<&'a str> {
     v[field]
         .as_str()
         .filter(|s| !s.is_empty() && s.trim() == *s)
