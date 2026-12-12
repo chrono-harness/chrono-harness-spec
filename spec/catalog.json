@@ -100,6 +100,11 @@
     }
   ],
   "deliveries": [
+    {"requirement":"spec/concept-graph","tag":"v0.1.4","change":"changed","state":"ready","evidence":["https://github.com/chrono-harness/chrono-harness-spec/pull/57","https://github.com/chrono-harness/chrono-harness-spec/pull/58","https://github.com/chrono-harness/chrono-harness-spec/pull/59","https://github.com/chrono-harness/chrono-harness-spec/pull/62"]},
+    {"requirement":"spec/wait-order","tag":"v0.1.4","change":"changed","state":"ready","evidence":["https://github.com/chrono-harness/chrono-harness-spec/pull/60"]},
+    {"requirement":"spec/trace-report","tag":"v0.1.4","change":"changed","state":"ready","evidence":["https://github.com/chrono-harness/chrono-harness-spec/pull/61","https://github.com/chrono-harness/chrono-harness-spec/pull/65"]},
+    {"requirement":"spec/claim-assessment","tag":"v0.1.4","change":"changed","state":"ready","evidence":["https://github.com/chrono-harness/chrono-harness-spec/pull/63"]},
+    {"requirement":"spec/decision-window","tag":"v0.1.4","change":"changed","state":"ready","evidence":["https://github.com/chrono-harness/chrono-harness-spec/pull/64","https://github.com/chrono-harness/chrono-harness-spec/pull/66"]},
     {"requirement":"spec/concept-graph","tag":"v0.1.3","change":"added","state":"ready","evidence":["https://github.com/chrono-harness/chrono-harness-spec/pull/34"]},
     {"requirement":"spec/claim-assessment","tag":"v0.1.3","change":"added","state":"ready","evidence":["https://github.com/chrono-harness/chrono-harness-spec/pull/35"]},
     {"requirement":"spec/decision-window","tag":"v0.1.3","change":"added","state":"ready","evidence":["https://github.com/chrono-harness/chrono-harness-spec/pull/36"]},
