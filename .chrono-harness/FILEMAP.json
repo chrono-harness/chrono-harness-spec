@@ -581,6 +581,22 @@
       ]
     },
     {
+      "path": "src/trace.rs",
+      "surface": "product",
+      "owner": "spec",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "project:spec"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:spec-tests"
+        }
+      ]
+    },
+    {
       "path": "src/decision.rs",
       "surface": "product",
       "owner": "spec",

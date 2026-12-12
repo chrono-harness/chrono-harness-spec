@@ -37,6 +37,17 @@
       "evidence": ["https://github.com/chrono-harness/chrono-harness-spec/issues/26"]
     },
     {
+      "id": "spec/trace-report",
+      "title": "追到原始运行报告及其输入",
+      "behavior": "trace 从固定条件、运行和单元复核两个归档中的报告，按输入身份返回操作和目录下游。",
+      "acceptance": [
+        "列明汇总与生产尝试、清单、报告路径和实收摘要，区分收集状态与实际判定。",
+        "错候选、错误输入、重复条目和缺原件不能证明一致。不同字节指出首次差异。"
+      ],
+      "requires": ["spec/concept-graph", "ci/collect-original-reports"],
+      "evidence": ["https://github.com/chrono-harness/chrono-harness-spec/issues/27"]
+    },
+    {
       "id": "spec/claim-assessment",
       "title": "按使用目的核对依据与反证",
       "behavior": "assess 根据接收方政策和已认证的观测记录，在固定时点给出命题状态、完整依据、缺失前提及模拟撤销的影响。",
