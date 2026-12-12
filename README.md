@@ -9,6 +9,8 @@ chrono-spec list
 chrono-spec show pr/run-watch --format text
 chrono-spec needs main/spec-tracking
 chrono-spec impact host-release/version-policy
+chrono-spec graph ci/collect-original-reports
+chrono-spec graph spec/catalog-queries --reverse --relation requires
 chrono-spec check
 chrono-spec release pr v0.1.22
 chrono-spec versions pr/run-watch
@@ -16,4 +18,4 @@ chrono-spec versions pr/run-watch
 
 Use `list PRODUCT` to list one product's requirements. Use `check --candidate PRODUCT FILE` to substitute a proposed catalog. Repeat the option for coordinated changes. Use `--checkouts DIR` before the command to read fixed external catalogs from Git objects in DIR/<product>. Release queries read GitHub's release and tag records through the authenticated GitHub CLI. Successful queries exit 0. Invalid input, missing evidence and external command failures exit 2 and report the cause on stderr. [Product contract](spec/catalog.json)
 
-[Catalog format and fixed index (中文)](docs/catalog.md) · [Release records (中文)](docs/versions.md)
+The graph query reports unreadable repositories in `gaps` alongside independent results. A partial result cannot establish absence. Use `check` for full validation. [Catalog format, fragments and fixed index (中文)](docs/catalog.md) · [Release records (中文)](docs/versions.md)

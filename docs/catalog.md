@@ -12,6 +12,16 @@ mise exec -- chrono-spec release pr v0.1.22
 mise exec -- chrono-spec versions pr/run-watch
 ```
 
+## 查一条带版本的路径
+
+在入口仓运行 `chrono-spec graph ci/collect-original-reports`。省略起点可枚举快照。使用 `--reverse` 反查，重复 `--relation` 取并集。沿 `predecessors` 回到起点，按 `edges` 的原方向、关系和来源复核。图遍历只表示可达。引用可互指，证据没有因此通过验证。读取失败的来源列在 `gaps` 中，部分查询退出 0 不表示全图完整。用 `check` 严格核对目录。
+
+条款身份为能力 ID 加 `@版本`。产品版本来自固定索引，入口本地目录用解析后的 JSON 内容摘要标识。条件与证据再加类型和文本摘要。摘要只作区分，不用于认证。定位使用原始数组位置。跨版本迁移或拆分要显式给出新旧端点，不能复用序号。
+
+使用 `--fragment FILE` 添加一份声明，可重复指定。文件顶层为 `schema` 等于 `chrono-concepts/v1`、仓库全名 `repository`、完整提交 `commit`、数组 `nodes` 与 `edges`。每个节点有 `kind`、`stage`、`instance`、`key` 和 `source`，按 `产品@提交:类型:阶段:实例:键` 引用。阶段和实例中不能有冒号。类型可选 intent、document、source、rule、test、proof、input、operation、artifact、claim、decision、release 或 host。
+
+边用 `from`、`to` 指向完整的固定身份，至少一端是本片段所属仓库和提交的扩展节点。`source` 写原件定位，`relation` 表达 references、implements、checks、produces、consumes、waits、supports、refutes、supersedes、adopts 或 decides。条款的 requires 和 acceptance 由目录提供。只有 requires 前置可沿同类边查询传递依赖。片段来自调用方，不能据此授予权限或启动操作。
+
 ## 写一项能力
 
 目录的顶层对象有四个字段。`schema` 为整数 2，`repository` 为 GitHub 仓库全名，`requirements` 列出本仓能力，`deliveries` 记录这些能力的版本变化。下面的条款摘写自 chrono-pr。

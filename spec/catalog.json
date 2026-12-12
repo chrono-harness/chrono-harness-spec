@@ -14,6 +14,18 @@
       "evidence": ["https://github.com/chrono-harness/chrono-harness-spec/issues/2"]
     },
     {
+      "id": "spec/concept-graph",
+      "title": "按固定身份查询跨仓概念与证据路径",
+      "behavior": "graph 按固定索引将产品条款、验收和引用与显式宿主片段组合为有向关系，输出端点、来源和查询缺口。",
+      "acceptance": [
+        "重排条件不交换身份，跨版本、阶段和实例不混淆。无版本绑定、重复身份、非法关系和未知必要端点报告错误。",
+        "正向、反向、关系过滤和互引查询返回确定路径。反查保留原方向，证据引用不自动构成采信。",
+        "来源不可读时缺口可见，独立路径仍可读。相同输入在离线检出中得到相同关系。"
+      ],
+      "requires": ["spec/catalog-queries"],
+      "evidence": ["https://github.com/chrono-harness/chrono-harness-spec/issues/24", "https://github.com/chrono-harness/chrono-harness-spec/issues/25"]
+    },
+    {
       "id": "spec/release-queries",
       "title": "从公开发行追溯产品的实际变更",
       "behavior": "release 按固定标签查询，versions 从具体能力反查正式版、预览及有依据的历史记录。",
