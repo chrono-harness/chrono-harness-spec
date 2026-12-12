@@ -49,8 +49,16 @@ enum Command {
     Adoption(releases::Adoption),
     /// Order executable operations and explain blocked branches.
     Plan {
-        #[arg(long, required = true)]
+        #[arg(long, required_unless_present_any=["base","report"], conflicts_with_all=["base","report"])]
         fragment: Vec<PathBuf>,
+        /// Predict tests and the affected consumers of two fixed commits.
+        #[arg(long, requires = "candidate", conflicts_with = "report")]
+        base: Option<String>,
+        #[arg(long, requires = "base")]
+        candidate: Option<String>,
+        /// Compare a native check report with its registration and operation plan.
+        #[arg(long)]
+        report: Option<PathBuf>,
     },
     /// Evaluate a fixed receiver policy against separately acquired observations.
     Assess(evidence::Options),
@@ -115,10 +123,20 @@ fn show_text(result: &Value) -> String {
     text
 }
 
-// verus-boundary ba76c45dab7b57328e82962b69eec44a9b0741c7f388148ff8eb3fe69c5615ad Dispatches parsed CLI arguments to graph and release queries and encodes their typed results.
+// verus-boundary 0f4d73c7cb7448bd179e8aa1dab88035caaf8fa4f0a10365708d2c523dd94d35 Dispatches CLI plan, graph and release queries and encodes output status.
 fn execute(cli: Cli) -> Result<(String, ExitCode), String> {
-    if let Command::Plan { fragment } = &cli.command {
-        let plan = concepts::plan(fragment)?;
+    if let Command::Plan {
+        fragment,
+        base,
+        candidate,
+        report,
+    } = &cli.command
+    {
+        let plan = if fragment.is_empty() {
+            concepts::host_plan(base.as_deref(), candidate.as_deref(), report.as_deref())?
+        } else {
+            concepts::plan(fragment)?
+        };
         let status = if plan["status"] == "blocked" {
             ExitCode::FAILURE
         } else {

@@ -38,6 +38,8 @@ mise exec -- chrono-spec versions pr/run-watch
 
 ## 哪些操作现在可以执行
 
+在变更所在仓运行 `chrono-spec plan --base BASE --candidate HEAD`，两个参数均为完整提交 ID。从 `selection.witnesses.impact` 查看选测、受影响的使用方和前驱。运行后用 `chrono-spec plan --report FILE` 读取原始检查报告。查询从固定候选取平台配置与产品目录，调用 FILEMAP 和 routes 判官，核对选中的测试、退役义务、计划与实收操作顺序。matched 仅表示这些内容相符。实际结果仍见 execution_status。blocked 退出 1，输入错误退出 2。
+
 `chrono-spec plan --fragment plan.json` 可重复传入完整的操作片段。计划生产者负责列齐操作和未就绪产物，并在 `waits` 的 source 写明产物与原件位置。两个端点都必须是固定的 operation，由消费者指向生产者。计划查询不裁剪阶段。已具备的工具用 consumes 连接，文档互引和反查均不参与排序。
 
 退出 0 时返回全部操作顺序。退出 1 时只可继续 order 内的操作。blocked 为每个受阻操作指向一个尚未满足的前提，沿链可达 cycles 中逐边闭合的见证。waits 保留全部等待边。比如两个构建各等对方的接口时，把接口抽到一个无前置的库，再让双方分别等它，二者便可独立构建。输入缺项或端点类型不符退出 2。声明范围的完整性由计划生产者保证。
