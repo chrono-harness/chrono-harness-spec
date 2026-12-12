@@ -781,9 +781,227 @@ pub fn plan(paths: &[PathBuf]) -> Result<Value> {
     snapshot.plan()
 }
 
+// verus-boundary 2a27cc9e75208007e220c191b83f0cd7e8223f0698ca785fed38afa923d53b19 Decodes the selected native report or explicit Git endpoint pair.
+pub fn host_plan(
+    base: Option<&str>,
+    candidate: Option<&str>,
+    path: Option<&Path>,
+) -> Result<Value> {
+    let report = path
+        .map(|p| {
+            std::fs::read(p)
+                .map_err(|e| format!("{}: {e}", p.display()))
+                .and_then(|b| unique_json(&b))
+        })
+        .transpose()?;
+    let (base, candidate) = match (base, candidate, &report) {
+        (Some(a), Some(b), None) => (a, b),
+        (None, None, Some(r)) => (field(r, "base")?, field(r, "candidate")?),
+        _ => return Err("expected a report or both commits".into()),
+    };
+    inspect_plan(&Local(Path::new(".")), base, candidate, report.as_ref())
+}
+
+// verus-boundary 9ea71254a472e370607fe352b8a6b3cb1d27089c926851c61d997267d04ece1c Projects FILEMAP witnesses, operation names and process receipts into the actual positions consumed by valid_order.
+fn inspect_plan(
+    host: &dyn Host,
+    base: &str,
+    candidate: &str,
+    report: Option<&Value>,
+) -> Result<Value> {
+    if !valid_oid(base) || !valid_oid(candidate) {
+        return Err("expected full base and candidate commits".into());
+    }
+    let request = json!({"base":base,"candidate":candidate,"config":".chrono-harness/config.json","witnesses":true});
+    let selection =
+        unique_json(&host.call("chrono-judge-filemap", &["endpoint-tests"], Some(&request))?)?;
+    let w = &selection["witnesses"];
+    if w["base"] != base || w["candidate"] != candidate || w["scheduling"] != false {
+        return Err("missing or mismatched FILEMAP witnesses".into());
+    }
+    let impact = &w["impact"];
+    for k in ["tests", "retired_tests"] {
+        if list(&selection, k)? != list(impact, k)? {
+            return Err(format!("inconsistent FILEMAP {k}"));
+        }
+    }
+    let blocked = list(&selection, "findings")?
+        .iter()
+        .any(|f| f["level"] == "error");
+    let mut answer = json!({"schema":"chrono-plan/v1","base":base,"candidate":candidate,
+        "status":if blocked{"blocked"}else{"predicted"},"selection":selection});
+    let Some(report) = report else {
+        return Ok(answer);
+    };
+    if blocked {
+        return Ok(answer);
+    }
+    let routes: Vec<_> = list(report, "judges")?
+        .iter()
+        .filter(|j| j["id"] == "routes")
+        .collect();
+    let [routes] = routes.as_slice() else {
+        return Err("expected one routes result".into());
+    };
+    let plan = &routes["response"]["outputs"]["execution_plan"];
+    let identity = field(plan, "identity")?;
+    if plan["binding"]["base"] != base
+        || plan["binding"]["candidate"] != candidate
+        || report["tests"]["plan"] != identity
+    {
+        return Err("report plan identity differs from its endpoints".into());
+    }
+    let config = field(&report["git_facts"], "config_path")?;
+    if !config.starts_with(".chrono-harness/")
+        || config
+            .split('/')
+            .any(|p| p.is_empty() || p == "." || p == "..")
+    {
+        return Err("invalid registered config path".into());
+    }
+    let config_bytes = host.call("git", &["show", &format!("{candidate}:{config}")], None)?;
+    let digest: String = Sha256::digest(&config_bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    if report["git_facts"]["config_sha256"] != digest {
+        return Err("candidate config digest mismatch".into());
+    }
+    let catalog = unique_json(&host.call(
+        "git",
+        &["show", &format!("{candidate}:spec/catalog.json")],
+        None,
+    )?)?;
+    let repo = field(&catalog, "repository")?;
+    let input = json!({"repository":repo,"commit":candidate,"plan":plan,"declarations":unique_json(&config_bytes)?["tools"]});
+    let fragment =
+        unique_json(&host.call("chrono-judge-routes", &["plan-concepts-v1"], Some(&input))?)?;
+    if fragment["repository"] != repo || fragment["commit"] != candidate {
+        return Err("wrong operation owner or candidate".into());
+    }
+    let mut snapshot = Snapshot::default();
+    snapshot.fragment(&fragment)?;
+    let order = snapshot.plan()?;
+    let mut errors = Vec::new();
+    let mut actual = BTreeMap::new();
+    for (index, row) in list(&report["tests"], "executed")?.iter().enumerate() {
+        let name = field(row, "operation")?;
+        if row["receipt"]["plan"] != identity
+            || row["receipt"]["operation"] != name
+            || actual.insert(name, index).is_some()
+        {
+            return Err(format!("ambiguous or mismatched receipt: {name}"));
+        }
+    }
+    let mut expected = BTreeSet::new();
+    let mut positions = BTreeMap::new();
+    for (id, node) in &snapshot.nodes {
+        if node["kind"] != "operation" {
+            continue;
+        }
+        let name = field(node, "key")?;
+        if node["instance"] != identity || !expected.insert(name) {
+            return Err(format!("wrong instance or duplicate operation: {name}"));
+        }
+        if let Some(i) = actual.get(name) {
+            positions.insert(id, *i);
+        } else {
+            errors.push(format!("missing operation: {name}"))
+        }
+    }
+    for name in actual.keys() {
+        if !expected.contains(name) {
+            errors.push(format!("unexpected operation: {name}"))
+        }
+    }
+    for (consumer, relation, producer, source) in &snapshot.edges {
+        if relation != "waits" {
+            continue;
+        }
+        let (Some(&p), Some(&c)) = (positions.get(producer), positions.get(consumer)) else {
+            // Missing operations were reported individually above.
+            continue;
+        };
+        if !crate::catalog_policy::valid_order(&[(0, 1)], &[c, p], actual.len()) {
+            errors.push(format!(
+                "wrong order at {source}: {producer} before {consumer}"
+            ))
+        }
+    }
+    if impact["tests"] != report["tests"]["selected"]
+        || impact["retired_tests"] != report["impact"]["retired_tests"]
+        || impact["delta"] != report["impact"]["delta"]
+    {
+        errors.push("selection or delta differs from execution".to_owned());
+    }
+    answer["operations"] = order;
+    answer["plan_identity"] = json!(identity);
+    answer["execution_status"] = report["status"].clone();
+    answer["status"] = json!(
+        if errors.is_empty() && answer["operations"]["status"] == "ready" {
+            "matched"
+        } else {
+            "blocked"
+        }
+    );
+    answer["differences"] = json!(errors);
+    Ok(answer)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    struct PlanHost;
+    impl Host for PlanHost {
+        fn call(&self, tool: &str, args: &[&str], input: Option<&Value>) -> Result<Vec<u8>> {
+            let value = match tool {
+                "chrono-judge-filemap" => {
+                    assert_eq!(args, ["endpoint-tests"]);
+                    let request = input.unwrap();
+                    assert_eq!(request["witnesses"], true);
+                    json!({"tests":["test:t"],"retired_tests":[],"findings":[],
+                        "witnesses":{"base":request["base"],"candidate":request["candidate"],"scheduling":false,
+                        "impact":{"tests":["test:t"],"retired_tests":[],"delta":[]}}})
+                }
+                "git" if args[1].ends_with(":spec/catalog.json") => json!({"repository":MAIN}),
+                "git" => json!({}),
+                "chrono-judge-routes" => {
+                    assert_eq!(args, ["plan-concepts-v1"]);
+                    assert_eq!(input.unwrap()["plan"]["identity"], "plan");
+                    json!({"schema":"chrono-concepts/v1","repository":MAIN,"commit":REV,
+                    "nodes":[{"kind":"operation","key":"read","source":"one","stage":"prepare","instance":"plan"},
+                       {"kind":"operation","key":"write","source":"two","stage":"check","instance":"plan"}],
+                    "edges":[{"from":format!("main@{REV}:operation:check:plan:write"),"relation":"waits",
+                        "to":format!("main@{REV}:operation:prepare:plan:read"),"source":"predecessor"}]})
+                }
+                _ => panic!("unexpected tool {tool}"),
+            };
+            Ok(value.to_string().into_bytes())
+        }
+    }
+    #[test]
+    fn the_actual_receipts_must_satisfy_waits_and_bind_the_same_plan() {
+        let plan = json!({"identity":"plan","binding":{"base":REV,"candidate":REV}});
+        let run = |name: &str| json!({"operation":name,"receipt":{"plan":"plan","operation":name}});
+        let mut report = json!({"judges":[{"id":"routes","response":{"outputs":{"execution_plan":plan}}}],
+            "git_facts":{"config_path":".chrono-harness/config.json","config_sha256":"44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"},
+            "impact":{"delta":[],"retired_tests":[]},"status":"warn",
+            "tests":{"plan":"plan","selected":["test:t"],"executed":[run("read"),run("write")]}});
+        let inspect = |v: &Value| inspect_plan(&PlanHost, REV, REV, Some(v));
+        assert_eq!(
+            inspect_plan(&PlanHost, REV, REV, None).unwrap()["status"],
+            "predicted"
+        );
+        let result = inspect(&report).unwrap();
+        assert_eq!(result["status"], "matched");
+        assert_eq!(result["execution_status"], "warn");
+        report["tests"]["executed"] = json!([run("write"), run("read")]);
+        assert_eq!(inspect(&report).unwrap()["status"], "blocked");
+        report["tests"]["executed"] = json!([run("write")]);
+        assert_eq!(inspect(&report).unwrap()["status"], "blocked");
+        report["tests"]["executed"][0]["receipt"]["plan"] = json!("other");
+        assert!(inspect(&report).is_err());
+    }
     #[test]
     fn qualified_selectors_disambiguate_owners_without_shadowing_host_files() {
         let resolve = |owners: &[&str], name: &str| {
