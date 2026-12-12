@@ -1,4 +1,11 @@
 [
+  {"requirement":"spec/claim-assessment","criterion":"1397379d7eea2bb14fd13ff28e1877ef6e8e5829","kind":"source","path":"src/evidence.rs","owner":"spec"},
+  {"requirement":"spec/claim-assessment","criterion":"1397379d7eea2bb14fd13ff28e1877ef6e8e5829","kind":"source","path":"src/trace.rs","owner":"spec"},
+  {"requirement":"spec/claim-assessment","criterion":"1397379d7eea2bb14fd13ff28e1877ef6e8e5829","kind":"source","path":"src/releases.rs","owner":"spec"},
+  {"requirement":"spec/claim-assessment","criterion":"1397379d7eea2bb14fd13ff28e1877ef6e8e5829","kind":"test","path":"src/evidence.rs","owner":"spec"},
+  {"requirement":"spec/claim-assessment","criterion":"1397379d7eea2bb14fd13ff28e1877ef6e8e5829","kind":"proof","path":"src/catalog_policy.rs","owner":"spec"},
+  {"requirement":"spec/claim-assessment","criterion":"1397379d7eea2bb14fd13ff28e1877ef6e8e5829","kind":"document","path":"docs/catalog.md","owner":"host"},
+  {"requirement":"spec/claim-assessment","criterion":"1397379d7eea2bb14fd13ff28e1877ef6e8e5829","kind":"rule","rule":"goal.deliverable","repository":"chrono-harness/chrono-harness-instructions","sha256":"a5992d0fe50563e5e2256ad1d29b4f2684fd064f02ab952f6f8164fef3321a94"},
   {"requirement":"spec/catalog-queries","criterion":"26044221c2042cb12ff2bba1010d393a7ddbb4a5","kind":"source","path":"src/catalog.rs","owner":"spec"},
   {"requirement":"spec/catalog-queries","criterion":"26044221c2042cb12ff2bba1010d393a7ddbb4a5","kind":"source","path":"src/graph.rs","owner":"spec"},
   {"requirement":"spec/catalog-queries","criterion":"26044221c2042cb12ff2bba1010d393a7ddbb4a5","kind":"test","path":"src/graph.rs","owner":"spec"},

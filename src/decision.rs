@@ -18,9 +18,9 @@ pub struct Options {
     evidence: evidence::Options,
 }
 
-// verus-boundary 6bd80c45ec51ef5001981d2affcd227953f2d1219f3e6bae9372b7daa174d595 Combines a fixed decision table, observed costs and the current receiver's assessment.
-pub fn query(opts: &Options) -> Result<Value> {
-    let assessment = evidence::query(&opts.evidence)?;
+// verus-boundary 758ac8850dd062c2a3d6123bcdfe477e2c13c51d1e5fcb5863c974f7976ab000 Passes the receiver's fixed catalog context and declared observation inputs to the decision engine.
+pub fn query(catalogs: &mut crate::catalog::Catalogs<'_>, opts: &Options) -> Result<Value> {
+    let assessment = evidence::query(catalogs, &opts.evidence)?;
     let mut answer = decide(
         &file(&opts.case)?,
         &file(&opts.window)?,
