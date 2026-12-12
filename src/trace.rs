@@ -315,7 +315,7 @@ pub fn query(catalogs: &mut Catalogs<'_>, opts: &Options) -> Result<Value> {
     )
 }
 
-// verus-boundary 165828f2816676a9b83f76de0864c36a6820ac92220f8680caf80183d9864a74 Decodes contract-specific CI receipt fields and source pointers, delegating attempt ordering to trace_order.
+// verus-boundary 6a614af02f7a0b3440019012851877ee2b7a8d56448aa03020c67d6ab5d54d7f Projects CI collection and standalone process fields with contract-specific JSON pointers and verified attempt ordering.
 fn assess(contract: &str, trace: &Value) -> Value {
     let unknown = |reason: &str| json!({"state":"unknown","reason":reason});
     if !matches!(contract, "report-bytes/v1" | "attempts/v1" | "process/v1") {
@@ -335,12 +335,24 @@ fn assess(contract: &str, trace: &Value) -> Value {
     if trace["status"] != "resolved" {
         return unknown("see trace.diagnostics");
     }
-    let Some(units) = trace["units"].as_array().filter(|a| !a.is_empty()) else {
+    let standalone = trace["standalone"].is_object();
+    let units = if standalone {
+        if contract != "process/v1" {
+            return unknown("standalone report has no collection");
+        }
+        std::slice::from_ref(trace)
+    } else if let Some(list) = trace["units"].as_array().filter(|l| !l.is_empty()) {
+        list
+    } else {
         return unknown("missing producer");
     };
     let mut sources = vec![];
     for (i, u) in units.iter().enumerate() {
-        let path = format!("/trace/units/{i}");
+        let path = if standalone {
+            "/trace".to_owned()
+        } else {
+            format!("/trace/units/{i}")
+        };
         match contract {
             "attempts/v1" => {
                 let (Some(p), Some(l), Some(c)) = (
@@ -392,7 +404,7 @@ fn assess(contract: &str, trace: &Value) -> Value {
     json!({"state":"observed","sources":sources,"scope":"only the linked records, not universal acceptance or inferred reads"})
 }
 
-// verus-boundary 1faf08a3555d36162526889d7b9106c7938527c0f110fe2c11cdf20583d3e1af Marshals trace-run-v1 requests, validates the returned identities and projects operation selectors.
+// verus-boundary 2f8043c0dd2df085dc2367cfc57d46459a1fd24a58915861a15e1f29cf233b45 Encodes native CI requests, checks standalone or collection identities and retains only matching operations.
 fn live(host: &dyn concepts::Host, opts: &Options, independent: bool) -> Result<Value> {
     let mut request =
         json!({"repository":opts.repository,"run_id":opts.run,"attempt":opts.collection_attempt});
@@ -428,6 +440,28 @@ fn live(host: &dyn concepts::Host, opts: &Options, independent: bool) -> Result<
     if opts.candidate.as_deref().is_some_and(|c| c != candidate) {
         return Err("wrong candidate".into());
     }
+    if let Some(native) = result.get("standalone").filter(|v| !v.is_null()) {
+        if native["attempt"] != opts.collection_attempt
+            || opts.unit.is_some()
+            || !native["report_sha256"].is_string()
+            || !native["request_id"].is_string()
+            || opts.job_id.is_some_and(|id| native["job_id"] != id)
+            || !result["collection"].is_null()
+            || !result["manifest"].is_null()
+            || result["units"].as_array().is_none_or(|v| !v.is_empty())
+        {
+            return Err("mismatched standalone report".into());
+        }
+        let operations = result["operations"]
+            .as_array_mut()
+            .ok_or("missing standalone operations")?;
+        operations.retain(|op| selected(op, opts, false));
+        if operations.is_empty() && (opts.input.is_some() || opts.failure_id.is_some()) {
+            result["status"] = json!("missing");
+            result["diagnostics"] = json!(["no matching standalone operation"]);
+        }
+        return Ok(result);
+    }
     let units = result["units"]
         .as_array_mut()
         .ok_or("missing unit evidence")?;
@@ -451,18 +485,9 @@ fn live(host: &dyn concepts::Host, opts: &Options, independent: bool) -> Result<
         let mut operation_match = false;
         if let Some(ops) = u["operations"].as_array_mut() {
             ops.retain(|op| {
-                let p = &op["process"];
-                let matched = unit_match
-                    || opts.input.as_ref().is_some_and(|id| {
-                        p["stdin_write"]["sha256"] == *id || p["declared_stdin_sha256"] == *id
-                    });
-                let selected = matched
-                    && opts
-                        .failure_id
-                        .as_ref()
-                        .is_none_or(|id| op["operation"] == *id && op["status"] != "passed");
-                operation_match |= selected;
-                selected
+                let keep = selected(op, opts, unit_match);
+                operation_match |= keep;
+                keep
             });
         }
         operation_match || unit_match
@@ -472,6 +497,19 @@ fn live(host: &dyn concepts::Host, opts: &Options, independent: bool) -> Result<
         result["diagnostics"] = json!(["no matching unit input"]);
     }
     Ok(result)
+}
+
+// verus-boundary 1b24b2f0c0ed715272d36739fab54751b971fd295220525f820d1dd235eba524 Matches user-provided input and failure selectors against operation receipt fields.
+fn selected(op: &Value, opts: &Options, unit_match: bool) -> bool {
+    let process = &op["process"];
+    (unit_match
+        || opts.input.as_ref().is_none_or(|id| {
+            process["stdin_write"]["sha256"] == *id || process["declared_stdin_sha256"] == *id
+        }))
+        && opts
+            .failure_id
+            .as_ref()
+            .is_none_or(|id| op["operation"] == *id && op["status"] != "passed")
 }
 
 #[cfg(test)]
@@ -518,6 +556,17 @@ mod tests {
         assert!(live(&host, &opts, true).unwrap_err().contains("producer"));
         host.0["attempt"] = json!(1);
         assert!(live(&host, &opts, true).unwrap_err().contains("run"));
+    }
+    #[test]
+    fn standalone_failure_preserves_process_without_implying_collection() {
+        let report = json!({"status":"resolved","standalone":{"attempt":1},"units":[],"operations":[{"operation":"verify","process":{"state":"observed","declared_stdin_sha256":"a".repeat(64),"exit_code":1}}]});
+        assert_eq!(
+            assess("process/v1", &report)["sources"][0],
+            "/trace/operations/0/process"
+        );
+        for contract in ["report-bytes/v1", "attempts/v1"] {
+            assert_eq!(assess(contract, &report)["state"], "unknown");
+        }
     }
     #[test]
     fn bytes_must_match_each_other_and_the_publication() {

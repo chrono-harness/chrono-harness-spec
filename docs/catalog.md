@@ -56,6 +56,8 @@ chrono-spec trace --repository "$REPO" --run "$RUN" --collection-attempt "$ATTEM
 
 catalog.entries 列出固定条件、实现、使用方和 observation。可加 `--criterion` 选择返回的完整标识。负责仓在对应 source 绑定的 trace 字段登记合同。report-bytes/v1 要求独立取得生产原件与收集副本。attempts/v1 核对原生产、最新作业和汇总尝试。process/v1 只指向有进程终态的操作回执。observed 限于列出的运行事实。未知合同、登记缺口和缺件不能给出肯定结论。未能读取的来源见 catalog.gaps 和 unbound。
 
+由工作流直接上传独立检查报告时，查看 standalone 中的上传作业、报告摘要和请求身份。operations 保存匹配的操作与进程，judgment 给出原判定。此时没有收集和副本，不能核实跨尝试复用或副本一致性。例如查询 runner 运行 49022349058 第 1 次的 `--failure-id runner.verify` 可以看到失败进程。缺汇总原件时看 diagnostics 和已取得的 operations，不能从已知部分推出整体判定。
+
 离线比对时，使用者从已核对仓库、运行和归档摘要的两个独立归档提供输入。不要在解压目录同时修改文件。
 
 ```sh
