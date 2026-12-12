@@ -53,7 +53,7 @@ impl Host for Local<'_> {
     }
 }
 
-// verus-boundary 3d44011124980bcbe39a554d750e319668e009601845ff291acceea309646a16 Converts fixed Git tree entries, rule observations and registration JSON to the inputs of admits_host.
+// verus-boundary 1efdfbb78bdf14605d4dbcf4b7b0c57d95e1fc199eca3df906ef61fc4303e3c1 Projects the pinned criterion list and host bytes into the registration request and decodes inputs for admits_host.
 fn host_graph(host: &dyn Host, repo: &str, commit: &str, catalog: &Value) -> Result<Value> {
     let files = host.call("git", &["ls-tree", "-rz", commit], None)?;
     let mut tree = BTreeMap::new();
@@ -83,7 +83,14 @@ fn host_graph(host: &dyn Host, repo: &str, commit: &str, catalog: &Value) -> Res
     }) {
         documents[path] = unique_json(&read(path)?)?;
     }
-    let mut request = json!({"repository":repo,"commit":commit,"path":FILEMAP,
+    let mut criteria = Vec::new();
+    for requirement in list(catalog, "requirements")? {
+        let key = field(requirement, "id")?;
+        for value in list(requirement, "acceptance")? {
+            criteria.push(format!("{key}@{commit}:criterion:{}", label(value)));
+        }
+    }
+    let mut request = json!({"repository":repo,"commit":commit,"path":FILEMAP,"criteria":criteria,
          "bindings_path":BINDINGS,"documents":documents,"tree":tree});
     let mut matched = [true; 2];
     if list(&request["documents"], BINDINGS)?
@@ -177,6 +184,7 @@ struct Snapshot {
     requirements: BTreeMap<String, String>,
     edges: BTreeSet<(String, String, String, String)>,
     gaps: BTreeMap<String, String>,
+    condition_gaps: BTreeMap<(String, String), Value>,
 }
 
 // verus-boundary 392c9e509adcde1058218747c3fc416edc12aa956d8b224076607c93d58d588c Reads a mandatory string from a fragment without coercing other JSON types.
@@ -381,7 +389,7 @@ impl Snapshot {
         Ok(())
     }
 
-    // verus-boundary f18538975e42ab751ebd5409b20b31488589df08979e0daa80a3a16171d2a4b3 Maps unique selectors and fixed records to the adjacency list checked by reach, parents_valid and closed_set.
+    // verus-boundary 451926fb9b0db6a86d170258fbf53f9290073b7e7c9baafa11442c1b87486e72 Encodes condition diagnostics alongside the projection checked by reach, parents_valid and closed_set.
     fn select(mut self, opts: &Options) -> Result<Value> {
         let resolve = |id: &String| {
             self.requirements
@@ -400,8 +408,15 @@ impl Snapshot {
                     .collect();
                 match candidates.as_slice() {
                     [key] => root = Some(key.clone()),
-                    [] if self.gaps.is_empty() => return Err(format!("unknown graph start {id}")),
-                    [] => return Err(format!("unresolved graph start {id}: {:?}", self.gaps)),
+                    [] if self.gaps.is_empty() && self.condition_gaps.is_empty() => {
+                        return Err(format!("unknown graph start {id}"));
+                    }
+                    [] => {
+                        return Err(format!(
+                            "unresolved graph start {id}: {:?} {:?}",
+                            self.gaps, self.condition_gaps
+                        ));
+                    }
                     _ => {
                         return Err(format!(
                             "ambiguous graph start {id}: {}",
@@ -470,11 +485,16 @@ impl Snapshot {
         }
         let edges:Vec<_>=valid.into_iter().filter(|(a,_,b,_)|self.nodes.contains_key(a)&&self.nodes.contains_key(b))
             .map(|(from,relation,to,source)|json!({ "from":from,"relation":relation,"to":to,"source":source })).collect();
-        let gaps: Vec<_> = self
+        let mut gaps: Vec<_> = self
             .gaps
             .into_iter()
             .map(|(repo, why)| json!({"repository":repo,"reason":why}))
             .collect();
+        gaps.extend(
+            self.condition_gaps.into_iter().map(
+                |((repo, id), why)| json!({"repository":repo,"criterion":id,"diagnostics":why}),
+            ),
+        );
         Ok(
             json!({"schema":"chrono-concept-graph/v1","start":root,"reverse":opts.reverse,
         "nodes":self.nodes.into_values().collect::<Vec<_>>(),"edges":edges,"predecessors":paths,"gaps":gaps}),
@@ -482,7 +502,7 @@ impl Snapshot {
     }
 }
 
-// verus-boundary 046bf4fa8a26f8d164e3f74599dfaea64077b2d4133dc82b05039219f21cfc04 Joins the host checkout, fixed catalogs and explicit inputs and reports read failures within the scope.
+// verus-boundary 5be0e4d19df14d571d98cf737971ef86f4bc049c7e9502a1666c8379a1ea093c Reads pinned catalogs and decodes separate repository and criterion diagnostics.
 pub fn query(catalogs: &mut Catalogs<'_>, opts: &Options) -> Result<Value> {
     for r in &opts.relation {
         if !LINKS.contains(&r.as_str()) {
@@ -530,7 +550,16 @@ pub fn query(catalogs: &mut Catalogs<'_>, opts: &Options) -> Result<Value> {
                 snapshot.catalog(&repo, &identity, doc)?;
                 if let Some(result) = host_result {
                     match result {
-                        Ok(fragment) => snapshot.fragment(&fragment)?,
+                        Ok(fragment) => {
+                            if let Some(gaps) = fragment["coverage"]["gaps"].as_object() {
+                                for (id, diagnostics) in gaps {
+                                    snapshot
+                                        .condition_gaps
+                                        .insert((repo.clone(), id.clone()), diagnostics.clone());
+                                }
+                            }
+                            snapshot.fragment(&fragment)?;
+                        }
                         Err(error) => {
                             snapshot.gaps.insert(repo, error);
                         }
@@ -667,6 +696,30 @@ mod tests {
     }
     const REV: &str = "1111111111111111111111111111111111111111";
     struct Fixture(&'static str);
+    #[test]
+    fn withdrawal_does_not_hide_unaffected_rules() {
+        let mut snap = Snapshot::default();
+        let mut v = doc();
+        v["nodes"] = json!([{"kind":"rule","key":"job.wait","stage":"registration","instance":"retained","source":"selection"}]);
+        v["edges"] = json!([]);
+        snap.fragment(&v).unwrap();
+        let id = format!("ci/collect@{REV}:criterion:removed");
+        snap.condition_gaps
+            .insert((MAIN.into(), id.clone()), json!(["rule not selected"]));
+        let view = snap
+            .select(&Options {
+                start: Some("job.wait".into()),
+                reverse: true,
+                relation: vec![],
+                fragment: vec![],
+            })
+            .unwrap();
+        assert_eq!(view["nodes"][0]["key"], "job.wait");
+        assert_eq!(
+            view["gaps"],
+            json!([{"repository":MAIN,"criterion":id,"diagnostics":["rule not selected"]}])
+        );
+    }
     impl Host for Fixture {
         fn call(&self, tool: &str, args: &[&str], input: Option<&Value>) -> Result<Vec<u8>> {
             match tool {
@@ -688,6 +741,7 @@ mod tests {
                     Ok(match path {
                         BINDINGS => br#"[{"kind":"rule"}]"#.to_vec(),
                         "CLAUDE.md" if self.0 == "stale" => b"obsolete".to_vec(),
+                        "spec/catalog.json" => br#"{"requirements":[]}"#.to_vec(),
                         _ => b"{}".to_vec(),
                     })
                 }
@@ -727,10 +781,10 @@ mod tests {
     }
     #[test]
     fn snapshots_require_the_same_owner_revision_catalog_and_host_bytes() {
-        assert!(host_graph(&Fixture("ok"), MAIN, REV, &json!({})).is_ok());
+        assert!(host_graph(&Fixture("ok"), MAIN, REV, &json!({"requirements":[]})).is_ok());
         assert!(host_graph(&Fixture("ok"), MAIN, REV, &json!({"changed":true})).is_err());
         for mode in ["stale", "other", "reject"] {
-            assert!(host_graph(&Fixture(mode), MAIN, REV, &json!({})).is_err());
+            assert!(host_graph(&Fixture(mode), MAIN, REV, &json!({"requirements":[]})).is_err());
         }
         for omitted in 0..5 {
             let mut bits = [true; 5];
