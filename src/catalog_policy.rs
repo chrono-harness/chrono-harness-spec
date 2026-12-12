@@ -269,6 +269,125 @@ pub fn new_definition(method_ok: bool, already_defined: bool) -> bool {
     method_ok && !already_defined
 }
 
+/// Distances below n are reachable. Each non-root has a real incoming
+/// arc from a smaller distance. Thus following predecessors terminates.
+#[cfg_attr(verus_keep_ghost,verus_spec(ok =>
+    ensures ok ==> root<depth.len() && depth@[root as int]==0 && parent_edge.len()==depth.len() &&
+        (forall |i:int|0<=i<depth.len() && i!=root && #[trigger] depth@[i]<depth.len() ==>
+        parent_edge@[i]<arcs.len() && arcs@[parent_edge@[i] as int].1==i && arcs@[parent_edge@[i] as int].0<depth.len() &&
+        depth@[arcs@[parent_edge@[i] as int].0 as int]<depth@[i])
+))]
+pub fn parents_valid(
+    root: usize,
+    arcs: &[(usize, usize)],
+    depth: &[usize],
+    parent_edge: &[usize],
+) -> bool {
+    if root >= depth.len() || depth[root] != 0 || parent_edge.len() != depth.len() {
+        return false;
+    }
+    let mut k = 0usize;
+    #[cfg_attr(verus_keep_ghost,verus_spec(
+        invariant k<=depth.len(),parent_edge.len()==depth.len(),
+            forall |i:int|0<=i<k && i!=root && #[trigger] depth@[i]<depth.len() ==>
+                parent_edge@[i]<arcs.len() && arcs@[parent_edge@[i] as int].1==i && arcs@[parent_edge@[i] as int].0<depth.len() &&
+                depth@[arcs@[parent_edge@[i] as int].0 as int]<depth@[i],
+        decreases depth.len()-k
+    ))]
+    while k < depth.len() {
+        if k != root && depth[k] < depth.len() {
+            if parent_edge[k] >= arcs.len() {
+                return false;
+            }
+            let (parent, child) = arcs[parent_edge[k]];
+            if child != k || parent >= depth.len() || depth[parent] >= depth[k] {
+                return false;
+            }
+        }
+        k += 1;
+    }
+    true
+}
+
+/// No arc can take a path from the reached set to an unmarked vertex.
+#[cfg_attr(verus_keep_ghost,verus_spec(ok =>
+    ensures ok ==> (forall |i:int|0<=i<arcs.len() ==>
+        (#[trigger] arcs@[i]).0<depth.len() && arcs@[i].1<depth.len() &&
+        (depth@[arcs@[i].0 as int]<depth.len() ==> depth@[arcs@[i].1 as int]<depth.len()))
+))]
+pub fn closed_set(arcs: &[(usize, usize)], depth: &[usize]) -> bool {
+    let mut k = 0usize;
+    #[cfg_attr(verus_keep_ghost,verus_spec(
+        invariant k<=arcs.len(),
+            forall |i:int|0<=i<k ==>
+            (#[trigger] arcs@[i]).0<depth.len() && arcs@[i].1<depth.len() &&
+            (depth@[arcs@[i].0 as int]<depth.len() ==> depth@[arcs@[i].1 as int]<depth.len()),
+        decreases arcs.len()-k
+    ))]
+    while k < arcs.len() {
+        let (a, b) = arcs[k];
+        if a >= depth.len()
+            || b >= depth.len()
+            || (depth[a] < depth.len() && depth[b] >= depth.len())
+        {
+            return false;
+        }
+        k += 1;
+    }
+    true
+}
+
+/// Each deduction is a nonempty conjunction, independent of other alternatives.
+#[cfg_attr(verus_keep_ghost, verus_spec(ok =>
+    ensures ok == (premises.len()>0 && forall|i:int| 0<=i<premises.len() ==> #[trigger] premises@[i])
+))]
+pub fn path_ready(premises: &[bool]) -> bool {
+    if premises.is_empty() {
+        return false;
+    }
+    let mut i = 0;
+    #[cfg_attr(verus_keep_ghost,verus_spec(
+        invariant i<=premises.len(),premises.len()>0,
+            forall|j:int|0<=j<i ==> #[trigger] premises@[j],
+        decreases premises.len()-i
+    ))]
+    while i < premises.len() {
+        if !premises[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// The alternatives and their order are fixed throughout a withdrawal.
+/// Changing any argument forces a fresh row rather than a cached verdict.
+#[cfg_attr(verus_keep_ghost, verus_spec(same =>
+    ensures same == (prior.len()==now.len() && forall|i:int| 0<=i<now.len() ==>
+          #[trigger] prior@[i] == now@[i]),
+        same ==> prior@ =~= now@,
+        same ==> ((prior.len()>0 && forall|i:int| 0<=i<prior.len() ==> #[trigger] prior@[i])
+               == (now.len()>0 && forall|i:int| 0<=i<now.len() ==> #[trigger] now@[i]))
+))]
+pub fn same_premises(prior: &[bool], now: &[bool]) -> bool {
+    if prior.len() != now.len() {
+        return false;
+    }
+    let mut i = 0;
+    #[cfg_attr(verus_keep_ghost,verus_spec(
+        invariant prior.len()==now.len(), i<=prior.len(),
+            forall|j:int|0<=j<i ==> #[trigger] prior@[j]==now@[j],
+        decreases prior.len()-i
+    ))]
+    while i < prior.len() {
+        if prior[i] != now[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
 /// Certify that any consumer admitted to the prefix follows every producer.
 /// A missing position means that the operation is blocked.
 #[cfg_attr(verus_keep_ghost, verus_spec(valid =>

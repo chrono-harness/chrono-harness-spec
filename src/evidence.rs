@@ -1,6 +1,6 @@
 //! Evaluate a finite receiver-declared scope. The caller authenticates observations.
 use crate::catalog::{Result, unique_json};
-use crate::catalog_policy::{may_reuse, observation};
+use crate::catalog_policy::{may_reuse, observation, path_ready, same_premises};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -220,7 +220,7 @@ fn order(claims: &BTreeMap<String, Claim>) -> Result<Vec<String>> {
     Ok(sorted)
 }
 
-// verus-boundary dd806b6c9ce262978a4b24069e4d746a5c3a23c4e6c17edb2ed3f930c121836c Projects complete paths, blocked premises and original IDs into the public report.
+// verus-boundary b96ca329a95f3f6d8a8de90903a6edec649c0ab1c57d5f652d1fa5e0276a76d8 Projects complete paths, blocked premises and original IDs into the public report.
 fn evaluate(
     claims: &BTreeMap<String, Claim>,
     sorted: &[String],
@@ -234,11 +234,14 @@ fn evaluate(
         let receipts = json!({"support":claim.support,"objections":claim.objections,"rejected":claim.rejected});
         if let Some(base) = baseline {
             if receipts == base["claims"][key]["receipts"]
-                && !claim
-                    .alternatives
-                    .iter()
-                    .flatten()
-                    .any(|d| changed.contains(d))
+                && claim.alternatives.iter().all(|path| {
+                    let prior: Vec<_> = path
+                        .iter()
+                        .map(|d| base["claims"][d]["reusable"] == true)
+                        .collect();
+                    let now: Vec<_> = path.iter().map(|d| rows[d]["reusable"] == true).collect();
+                    same_premises(&prior, &now)
+                })
             {
                 rows[key] = base["claims"][key].clone();
                 continue;
@@ -248,14 +251,16 @@ fn evaluate(
         let mut complete = Vec::new();
         let mut missing = Vec::new();
         for path in &claim.alternatives {
-            let unmet: Vec<_> = path
-                .iter()
-                .filter(|id| rows[*id]["reusable"] != true)
-                .collect();
-            if unmet.is_empty() {
+            let available: Vec<_> = path.iter().map(|id| rows[id]["reusable"] == true).collect();
+            if path_ready(&available) {
                 complete.push(path)
             } else {
-                missing.push(unmet)
+                missing.push(
+                    path.iter()
+                        .zip(&available)
+                        .filter_map(|(id, ok)| (!ok).then_some(id))
+                        .collect::<Vec<_>>(),
+                )
             }
         }
         let support = !claim.support.is_empty() || !complete.is_empty();
@@ -314,6 +319,19 @@ mod tests {
         }
         policy["output"]["any"] = json!([["a", "b"], ["c", "d"]]);
         (policy, records)
+    }
+    #[test]
+    fn same_truth_table_preserves_a_fixed_path() {
+        assert!(!path_ready(&[]));
+        assert!(!same_premises(&[], &[true]));
+        for before in 0..16 {
+            for after in 0..16 {
+                let values = |m: usize| (0..4).map(|i| (m & (1 << i)) != 0).collect::<Vec<_>>();
+                let (x, y) = (values(before), values(after));
+                assert_eq!(same_premises(&x, &y), before == after);
+                assert_eq!(path_ready(&y), after == 15);
+            }
+        }
     }
     #[test]
     fn each_complete_alternative_survives_independently() {
