@@ -32,7 +32,7 @@ pub fn query(catalogs: &mut crate::catalog::Catalogs<'_>, opts: &Options) -> Res
     Ok(answer)
 }
 
-// verus-boundary 6ce75fd8d14b539662ef9221f8c67cef27667c9d88ed737f584a9f4be64b062c Projects authenticated host rule predicates and cost evidence to a finite table consumed by decide.
+// verus-boundary ede965ba9259dc4d1ba3bd05878c1339858bf9bd52b1e65e4757e5ab26b334d5 Decodes receiver JSON into scope_authorized and enumerates the declared Boolean rule predicates.
 fn joint(case: &Value, window: &Value, assessment: &Value) -> Result<Value> {
     let goal = name(case, "goal")?;
     let owner = name(case, "owner")?;
@@ -43,15 +43,16 @@ fn joint(case: &Value, window: &Value, assessment: &Value) -> Result<Value> {
     let grant = &assessment["scope"][scope];
     let digest = crate::trace::sha(case.to_string().as_bytes());
     let hold = |reason: &str| json!({"decision":"hold","reason":reason,"goal":goal,"policy":case,"window":window,"scope_sha256":digest,"reopen_on":["scope","evidence","window","preferences"]});
-    if grant["purpose"] != "define-scope"
-        || grant["object"] != goal
-        || grant["revision"] != digest
-        || grant["sources"] != json!([owner])
-        || claims[scope]["reusable"] != true
-        || claims[scope]["receipts"]["support"]
+    if !crate::catalog_policy::scope_authorized(
+        grant["purpose"] == "define-scope",
+        grant["object"] == goal,
+        grant["revision"] == digest,
+        grant["sources"] == json!([owner]),
+        claims[scope]["reusable"] == true,
+        claims[scope]["receipts"]["support"]
             .as_array()
-            .is_none_or(Vec::is_empty)
-    {
+            .is_some_and(|v| !v.is_empty()),
+    ) {
         return Ok(hold(
             "missing receiver authority for this goal and rule digest",
         ));
@@ -179,7 +180,7 @@ fn strings(v: &Value) -> Result<Vec<&str>> {
     Ok(ordered)
 }
 
-// verus-boundary 453252512c64f70626ffc0d43628115c303cfe4a848ff9de02c3ca85d73630d2 Decodes joint outcomes and renders decision and witnesses. Stop requires the production can_stop predicate.
+// verus-boundary 361c9c2d3db4ff1fb56f0fa27ab2d097f11108f5ef2015a1a15ba87172630bc0 Projects the selected rows, measured costs and outcomes into can_stop and affordable and renders the supporting witnesses.
 fn decide(case: &Value, window: &Value, claims: &Value) -> Result<Value> {
     let goal = name(case, "goal")?;
     let owner = name(case, "owner")?;
@@ -264,7 +265,7 @@ fn decide(case: &Value, window: &Value, claims: &Value) -> Result<Value> {
                 json!({"facts":changed,"from":first,"to":other,"choices":[action,second]});
         }
     }
-    if can_stop(covered, &choices) {
+    if can_stop(covered, expected, &choices) {
         output["decision"] = json!("stop");
         output["action"] = json!(rows.values().next().unwrap());
         output["reason"] = json!("same admissible first choice in every outcome");
@@ -294,7 +295,12 @@ fn decide(case: &Value, window: &Value, claims: &Value) -> Result<Value> {
     if let Some((cost, witness)) = best {
         output["reason"] = json!("preferred action depends on unresolved facts");
         output["witness"] = witness;
-        if matches!((budget,cost),(Some(b),Some(c)) if b>0 && c<=b) {
+        if crate::catalog_policy::affordable(
+            window["status"] == "comparable",
+            window["workload"] == workload,
+            budget.unwrap_or(0),
+            cost.unwrap_or(0),
+        ) {
             output["decision"] = json!("acquire");
         }
     } else {
@@ -306,6 +312,32 @@ fn decide(case: &Value, window: &Value, claims: &Value) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn authorization_and_complete_choices_are_indispensable() {
+        use crate::catalog_policy::{affordable, scope_authorized};
+        for mask in 0..64 {
+            assert_eq!(
+                scope_authorized(
+                    mask & 1 != 0,
+                    mask & 2 != 0,
+                    mask & 4 != 0,
+                    mask & 8 != 0,
+                    mask & 16 != 0,
+                    mask & 32 != 0
+                ),
+                mask == 63
+            );
+        }
+        assert!(can_stop(true, 4, &[1, 1, 1, 1]));
+        assert!(!can_stop(true, 4, &[1, 1, 1]));
+        assert!(!can_stop(true, 4, &[1, 1, 1, 2]));
+        assert!(!can_stop(false, 4, &[1, 1, 1, 1]));
+        assert!(!can_stop(true, 4, &[0, 0, 0, 0]));
+        assert!(affordable(true, true, 2, 2));
+        assert!(!affordable(true, false, 2, 1));
+        assert!(!affordable(true, true, 2, 0));
+        assert!(!affordable(true, true, 2, 3));
+    }
     fn policy(case: &Value) -> Value {
         json!({"scope":{"domain":{"object":"finish","revision":crate::trace::sha(case.to_string().as_bytes()),"purpose":"define-scope","sources":["host"]}},
         "claims":{"domain":{"reusable":true,"receipts":{"support":["scope-file"]}},"verified":{"reusable":true},"a":{"status":"unknown"},"b":{"status":"unknown"}}})

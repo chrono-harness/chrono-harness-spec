@@ -17,13 +17,34 @@ pub fn admits_host(
     same_owner && same_revision && same_catalog && same_selection && same_guide
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(result =>
+    ensures result == (purpose && subject && digest && owner && reusable && direct)
+))]
+pub fn scope_authorized(
+    purpose: bool,
+    subject: bool,
+    digest: bool,
+    owner: bool,
+    reusable: bool,
+    direct: bool,
+) -> bool {
+    purpose && subject && digest && owner && reusable && direct
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result =>
+    ensures result == (comparable && same_work && remaining > 0 && cost > 0 && cost <= remaining)
+))]
+pub fn affordable(comparable: bool, same_work: bool, remaining: u64, cost: u64) -> bool {
+    comparable && same_work && remaining > 0 && cost > 0 && cost <= remaining
+}
+
 /// Index zero denotes no admissible action. Every declared outcome must agree.
 #[cfg_attr(verus_keep_ghost, verus_spec(result =>
-    ensures result == (covered && choices.len() > 0 && choices@[0] != 0 &&
+    ensures result == (covered && choices.len() == expected && choices.len() > 0 && choices@[0] != 0 &&
         forall|j:int| 0 <= j < choices.len() ==> #[trigger] choices@[j] == choices@[0])
 ))]
-pub fn can_stop(covered: bool, choices: &[usize]) -> bool {
-    if !covered || choices.is_empty() || choices[0] == 0 {
+pub fn can_stop(covered: bool, expected: usize, choices: &[usize]) -> bool {
+    if !covered || choices.len() != expected || choices.is_empty() || choices[0] == 0 {
         return false;
     }
     let mut i = 1usize;
