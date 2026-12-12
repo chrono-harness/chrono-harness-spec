@@ -102,7 +102,7 @@ fn blob_bytes(gh: &dyn Github, repo: &str, oid: &str) -> Result<Vec<u8>> {
         .map_err(|e| format!("{repo}: invalid catalog blob contents: {e}"))
 }
 
-// verus-boundary fe70c1156b14b59c77dff9b635effd6f2e2a4ececf6b987f0d6460041eb5ad0c Computes the Git blob digest with SHA-1 and sends matched bytes to the catalog parser, preserving read errors.
+// verus-boundary ce515ff5bb5d51719ccb0fb89cf8427759a788a6e4b0f4b7fe15634245c31720 Computes the Git blob digest with SHA-1 and sends matched bytes to the catalog parser, preserving read errors.
 fn decode(
     reader: &dyn FixedCatalogReader,
     repo: &str,
@@ -112,7 +112,12 @@ fn decode(
     let mut hash = Sha1::new();
     hash.update(format!("blob {}\0", bytes.len()).as_bytes());
     hash.update(bytes);
-    if format!("{:x}", hash.finalize()) != oid {
+    let actual: String = hash
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    if actual != oid {
         return Err(format!("{repo}: catalog blob identity mismatch"));
     }
     match parse_catalog(bytes, repo, true, None, reader) {
