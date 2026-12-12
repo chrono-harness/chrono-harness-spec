@@ -11,7 +11,7 @@ use std::process::{Command, Stdio};
 const BINDINGS: &str = ".chrono-harness/criterion-bindings.json";
 const FILEMAP: &str = ".chrono-harness/FILEMAP.json";
 
-trait Host {
+pub(crate) trait Host {
     fn call(&self, tool: &str, args: &[&str], input: Option<&Value>) -> Result<Vec<u8>>;
 }
 
@@ -164,7 +164,7 @@ fn provider_graph(
     )
 }
 
-struct Local<'a>(&'a Path);
+pub(crate) struct Local<'a>(pub(crate) &'a Path);
 impl Host for Local<'_> {
     // verus-boundary 41ed1a312b63c5b0e71ca8051b71157e8cc580b56142fcfe3bae0907fbe3a028 Invokes registered programs and transports request bytes, exit status and diagnostics.
     fn call(&self, tool: &str, args: &[&str], input: Option<&Value>) -> Result<Vec<u8>> {
@@ -341,13 +341,14 @@ const KINDS: &[&str] = &[
     "host",
 ];
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Snapshot {
     nodes: BTreeMap<String, Value>,
     requirements: BTreeMap<String, String>,
     edges: BTreeSet<(String, String, String, String)>,
     gaps: BTreeMap<String, String>,
     condition_gaps: BTreeMap<(String, String), Value>,
+    contracts: BTreeMap<String, Vec<Value>>,
 }
 
 // verus-boundary 392c9e509adcde1058218747c3fc416edc12aa956d8b224076607c93d58d588c Reads a mandatory string from a fragment without coercing other JSON types.
@@ -674,13 +675,20 @@ impl Snapshot {
     }
 }
 
-// verus-boundary 43d83dc0e716d1a1e026dc0993c8734bdf2e79f3ebd0f639b5e96401ba16e6d2 Reads each selected catalog and its declared owner sources and records diagnostics by source or criterion.
+// verus-boundary 6a002e67463a0e813346fbdb6c647abef8844e51c786ee8a9059707bcc31d319 Combines the fixed repository snapshot with optional user fragments and selects the requested graph view.
 pub fn query(catalogs: &mut Catalogs<'_>, opts: &Options) -> Result<Value> {
     for r in &opts.relation {
         if !LINKS.contains(&r.as_str()) {
             return Err(format!("unknown relation {r}"));
         }
     }
+    let mut snapshot = registered(catalogs)?;
+    fragments(&mut snapshot, &opts.fragment)?;
+    snapshot.select(opts)
+}
+
+// verus-boundary 07d85765cec8e4c5812f7d4a575943cc6fc6679f30bb530ba85949a81dc42646 Reads pinned source manifests and the registered resolver response, validating owner-qualified JSON endpoints.
+fn registered(catalogs: &mut Catalogs<'_>) -> Result<Snapshot> {
     let mut snapshot = Snapshot::default();
     let root = catalogs
         .folder
@@ -747,6 +755,27 @@ pub fn query(catalogs: &mut Catalogs<'_>, opts: &Options) -> Result<Value> {
                                 }
                             }
                             snapshot.fragment(&fragment)?;
+                            for edge in list(&fragment, "edges")? {
+                                if edge.get("trace").is_some() {
+                                    let id = field(edge, "to")?;
+                                    let origin = field(edge, "from")?;
+                                    let product =
+                                        repo.strip_prefix(PREFIX).ok_or("wrong contract owner")?;
+                                    if !id.starts_with(&format!("{product}/"))
+                                        || !origin
+                                            .starts_with(&format!("{product}@{identity}:source:"))
+                                        || snapshot.nodes.get(id).is_none_or(|v| {
+                                            v["kind"] != "criterion" || v["revision"] != identity
+                                        })
+                                        || snapshot.nodes.get(origin).is_none_or(|v| {
+                                            v["kind"] != "source" || v["revision"] != identity
+                                        })
+                                    {
+                                        return Err(format!("invalid trace endpoints for {id}"));
+                                    }
+                                    snapshot.contracts.entry(id.to_owned()).or_default().push(json!({"contract":field(edge,"trace")?,"source":format!("{repo}@{identity}:{}",field(edge,"source")?),"implementation":origin}));
+                                }
+                            }
                         }
                         Err(error) => {
                             snapshot.gaps.insert(repo, error);
@@ -759,8 +788,44 @@ pub fn query(catalogs: &mut Catalogs<'_>, opts: &Options) -> Result<Value> {
             }
         }
     }
-    fragments(&mut snapshot, &opts.fragment)?;
-    snapshot.select(opts)
+    Ok(snapshot)
+}
+
+// verus-boundary aaf4858d64b0c6651bcea9cc3e573e2d0df6b3236ac2bab0bae1b3aa811382bc Projects incoming graph paths and diagnostics for contracts supplied by the fixed hosts.
+pub(crate) fn trace_catalog(catalogs: &mut Catalogs<'_>, requested: Option<&str>) -> Result<Value> {
+    let mut snapshot = registered(catalogs)?;
+    if let Some(id) = requested {
+        if snapshot
+            .nodes
+            .get(id)
+            .is_none_or(|node| node["kind"] != "criterion")
+        {
+            return Err(format!("expected an exact pinned criterion: {id}"));
+        }
+        snapshot.contracts.retain(|key, _| key == id);
+        snapshot.contracts.entry(id.to_owned()).or_default();
+    }
+    let mut entries = vec![];
+    for (id, contracts) in std::mem::take(&mut snapshot.contracts) {
+        let mut graph = snapshot.clone().select(&Options {
+            start: Some(id.clone()),
+            reverse: true,
+            relation: vec![],
+            fragment: vec![],
+        })?;
+        let gaps = graph.as_object_mut().unwrap().remove("gaps").unwrap();
+        let incomplete = gaps
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|g| g["criterion"] == id);
+        entries.push(
+            json!({"criterion":id,"contracts":contracts,"incomplete":incomplete,"consumers":graph}),
+        );
+    }
+    Ok(
+        json!({"entries":entries,"gaps":snapshot.gaps,"unbound":snapshot.condition_gaps.into_iter().map(|((repo,id),detail)|json!({"repository":repo,"criterion":id,"diagnostics":detail})).collect::<Vec<_>>() }),
+    )
 }
 
 // verus-boundary 2c0962f137c22687a5664e29ea85a1593639a5e3c9d2b6c41ff7626fca78f491 Joins the explicitly requested fragment files with duplicate-key checks and path diagnostics.

@@ -46,7 +46,17 @@ mise exec -- chrono-spec versions pr/run-watch
 
 ## 从条件查到报告和操作
 
-先用 `graph ci/collect-original-reports --relation acceptance` 找到“下载的单元报告与生产者发布的原报告字节一致。”的完整条件 ID。使用者从已核对仓库、运行和归档摘要的两个独立归档提供输入。不要在解压目录同时修改文件。
+具备目标仓 Actions 读取权限时，在已固定来源的入口仓运行
+
+```sh
+chrono-spec trace --repository "$REPO" --run "$RUN" --collection-attempt "$ATTEMPT"
+```
+
+可按 `--unit`、`--job-id`、`--failure-id` 或 `--input` 缩小范围。用 `--candidate` 核对提交。默认由 chrono-ci trace-run-v1 读取原件。先查 trace.status 和 diagnostics，再分别查 collection、judgment 和各单元的 admission。缺件不表示操作成功。输入可以是单元的请求摘要、输入身份或操作的标准输入摘要。单元身份只定位上下文。进程声明、实际写入和实际读取分开报告。
+
+catalog.entries 列出固定条件、实现、使用方和 observation。可加 `--criterion` 选择返回的完整标识。负责仓在对应 source 绑定的 trace 字段登记合同。report-bytes/v1 要求独立取得生产原件与收集副本。attempts/v1 核对原生产、最新作业和汇总尝试。process/v1 只指向有进程终态的操作回执。observed 限于列出的运行事实。未知合同、登记缺口和缺件不能给出肯定结论。未能读取的来源见 catalog.gaps 和 unbound。
+
+离线比对时，使用者从已核对仓库、运行和归档摘要的两个独立归档提供输入。不要在解压目录同时修改文件。
 
 ```sh
 chrono-spec trace --criterion "$ID" --repository "$REPO" --candidate "$SHA" --run "$RUN" --collection-attempt "$ATTEMPT" --unit "$UNIT" --collection "$COLLECTION" --original "$UNIT_DIR/check.json"
