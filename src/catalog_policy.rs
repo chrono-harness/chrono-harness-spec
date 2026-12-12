@@ -3,6 +3,31 @@
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
+/// Index zero denotes no admissible action. Every declared outcome must agree.
+#[cfg_attr(verus_keep_ghost, verus_spec(result =>
+    ensures result == (covered && choices.len() > 0 && choices@[0] != 0 &&
+        forall|j:int| 0 <= j < choices.len() ==> #[trigger] choices@[j] == choices@[0])
+))]
+pub fn can_stop(covered: bool, choices: &[usize]) -> bool {
+    if !covered || choices.is_empty() || choices[0] == 0 {
+        return false;
+    }
+    let mut i = 1usize;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            1 <= i <= choices.len(),
+            forall|j:int| 0 <= j < i ==> #[trigger] choices@[j] == choices@[0],
+        decreases choices.len() - i
+    ))]
+    while i < choices.len() {
+        if choices[i] != choices[0] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
 /// Neither a stale positive observation nor an unreadable objection grants trust.
 #[cfg_attr(verus_keep_ghost, verus_spec(result =>
     ensures

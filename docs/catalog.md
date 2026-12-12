@@ -45,6 +45,29 @@ mise exec -- chrono-spec versions pr/run-watch
 
 直接依据和每个完整的 `any` 分支分别可支持命题。分支内必须满足所有前提。支持在 issued 时生效，在 expires 时失效。已接纳的 refutes 即使后来不可读也阻止复用；同一来源在较晚时刻提交的有效 corrects 记录须用 target 指向原反证，作用域也须一致。更正本身不提供正面支持。计算撤回时重新判断观测资格，再复用前提未改变的推导。输出 evaluated 表示实际求值的命题，changed 给出含理由变化的结果。
 
+## 何时停止补证
+
+在上一节的 `assess` 示例中将子命令换为 `decide`，保留政策、原件与时点，增加 `--case case.json --window window.json`。决策表的提供者负责说明为何列出的可能性完整。以下例子中两次读取可能各增加 3 秒，合计超过剩余的 5 秒时应暂停。
+
+```json
+{
+  "goal":"满足截止时间","owner":"host","workload":"pair","closed":true,
+  "domains":{"a":["0","3"],"b":["0","3"]},
+  "actions":{"continue":["use"],"defer":[]},
+  "cost_ms":{"a":2,"b":1},
+  "outcomes":[
+    {"facts":{"a":"0","b":"0"},"prefer":["continue","defer"]},
+    {"facts":{"a":"3","b":"0"},"prefer":["continue","defer"]},
+    {"facts":{"a":"0","b":"3"},"prefer":["continue","defer"]},
+    {"facts":{"a":"3","b":"3"},"prefer":["defer"]}
+  ]
+}
+```
+
+使用窗口 `{"workload":"pair","status":"comparable","remaining_ms":5}` 表示另有 5 毫秒可用于补证。结果为 acquire，区分事实是 b。窗口不可比或余额为零时返回 hold。若剩余的执行时间改为 7 秒，四行均首选 continue，且硬前提 use 成立时返回 stop。停止只表示无需继续细分，不执行行动。调整范围、时点、证据或偏好后重新查询。
+
+未列为首选或备选的行动在该行不可用。actions 中各项必须列出对应的全部硬前提，空数组表示无需证据。common 只反映共同允许的行动。witness 的元组按变量名排序。作用域只覆盖调用方提供的有限表。
+
 ## 写一项能力
 
 目录的顶层对象有四个字段。`schema` 为整数 2，`repository` 为 GitHub 仓库全名，`requirements` 列出本仓能力，`deliveries` 记录这些能力的版本变化。下面的条款摘写自 chrono-pr。
