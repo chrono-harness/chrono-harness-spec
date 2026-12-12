@@ -261,7 +261,7 @@ impl Snapshot {
         Ok(())
     }
 
-    // verus-boundary 50157e9f1261cb972245cd77d111b3613fb084189cc073391048a32913b37926 Resolves public selector and fragment IDs to fixed catalog records, assembling a scoped adjacency list.
+    // verus-boundary a5f036a97ba66b423c0349d76c54ad4981b6b6a056bb77b49153fb277133402c Resolves public selector and fragment IDs to fixed catalog records, assembling a scoped adjacency list.
     fn select(mut self, opts: &Options) -> Result<Value> {
         let resolve = |id: &String| {
             self.requirements
@@ -275,7 +275,6 @@ impl Snapshot {
                 return Err(format!("unknown graph start {id}"));
             }
         }
-        let mut adj: BTreeMap<String, Vec<String>> = BTreeMap::new();
         let mut valid = BTreeSet::new();
         for (a, rel, b, loc) in self.edges {
             let from = resolve(&a);
@@ -296,24 +295,39 @@ impl Snapshot {
             if !available || (!opts.relation.is_empty() && !opts.relation.contains(&rel)) {
                 continue;
             }
-            let (here, there) = if opts.reverse {
-                (&to, &from)
-            } else {
-                (&from, &to)
-            };
-            adj.entry(here.clone()).or_default().push(there.clone());
             valid.insert((from, rel, to, loc));
         }
         let mut paths = BTreeMap::new();
         if let Some(start) = &root {
-            let mut queue = VecDeque::from([start.clone()]);
-            paths.insert(start.clone(), None::<String>);
-            while let Some(at) = queue.pop_front() {
-                for next in adj.get(&at).into_iter().flatten() {
-                    if !paths.contains_key(next) {
-                        paths.insert(next.clone(), Some(at.clone()));
-                        queue.push_back(next.clone());
+            let names: Vec<_> = self.nodes.keys().collect();
+            let index: BTreeMap<_, _> = names.iter().enumerate().map(|(i, k)| (*k, i)).collect();
+            let arcs: Vec<_> = valid
+                .iter()
+                .map(|(a, _, b, _)| {
+                    if opts.reverse {
+                        (index[b], index[a])
+                    } else {
+                        (index[a], index[b])
                     }
+                })
+                .collect();
+            let n = names.len();
+            let root = index[start];
+            let mut adj = vec![Vec::new(); n];
+            for (i, &(a, _)) in arcs.iter().enumerate() {
+                adj[a].push(i);
+            }
+            let (depth, parent_edge) =
+                crate::catalog_policy::reach(root, &adj, &arcs).ok_or("invalid adjacency index")?;
+            if !crate::catalog_policy::parents_valid(root, &arcs, &depth, &parent_edge)
+                || !crate::catalog_policy::closed_set(&arcs, &depth)
+            {
+                return Err("incomplete traversal or invalid predecessor".into());
+            }
+            for (i, name) in names.iter().enumerate() {
+                if depth[i] < n {
+                    let parent = (i != root).then(|| names[arcs[parent_edge[i]].0].clone());
+                    paths.insert((*name).clone(), parent);
                 }
             }
             self.nodes.retain(|k, _| paths.contains_key(k));
@@ -374,6 +388,16 @@ pub fn plan(paths: &[PathBuf]) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_path_must_be_rooted_and_no_reachable_node_can_be_missing() {
+        use crate::catalog_policy::{closed_set, parents_valid};
+        let arcs = [(0, 1), (1, 2), (2, 1)];
+        assert!(parents_valid(0, &arcs, &[0, 1, 2], &[3, 0, 1]));
+        assert!(!parents_valid(0, &arcs, &[0, 1, 2], &[3, 2, 1]));
+        assert!(!parents_valid(0, &arcs, &[0, 1, 2], &[3, 0, 3]));
+        assert!(closed_set(&arcs, &[0, 1, 2]));
+        assert!(!closed_set(&arcs, &[0, 1, 3]));
+    }
     fn ops(pairs: &[(usize, usize)]) -> Snapshot {
         let mut v = doc();
         let stages = ["build", "test", "release", "run", "check"];

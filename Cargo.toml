@@ -1,6 +1,6 @@
 [package]
 name = "chrono-spec"
-version = "0.1.2"
+version = "0.1.3"
 edition = "2024"
 description = "Query versioned Chrono Harness product specifications"
 repository = "https://github.com/chrono-harness/chrono-harness-spec"
