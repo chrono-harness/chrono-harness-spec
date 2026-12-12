@@ -123,7 +123,7 @@ fn show_text(result: &Value) -> String {
     text
 }
 
-// verus-boundary 0f4d73c7cb7448bd179e8aa1dab88035caaf8fa4f0a10365708d2c523dd94d35 Dispatches CLI plan, graph and release queries and encodes output status.
+// verus-boundary 5c9c793b30cf8a721d5ce2f6cbcfc1e45b718e5b1e6a6e89142a64bf761b2654 Dispatches CLI requests against the pinned catalogs and encodes the command status.
 fn execute(cli: Cli) -> Result<(String, ExitCode), String> {
     if let Command::Plan {
         fragment,
@@ -177,8 +177,8 @@ fn execute(cli: Cli) -> Result<(String, ExitCode), String> {
         Command::Trace(options) => trace::query(&mut catalogs, &options)?,
         Command::Adoption(options) => releases::adoption(&mut catalogs, &options)?,
         Command::Plan { .. } => unreachable!(),
-        Command::Assess(options) => evidence::query(&options)?,
-        Command::Decide(options) => decision::query(&options)?,
+        Command::Assess(options) => evidence::query(&mut catalogs, &options)?,
+        Command::Decide(options) => decision::query(&mut catalogs, &options)?,
         Command::Check(_) => graph::query(&mut catalogs, "check", None)?,
         Command::Release { product, tag } => {
             releases::query(&mut catalogs, "release", &product, Some(&tag))?

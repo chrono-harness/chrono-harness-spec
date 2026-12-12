@@ -12,10 +12,18 @@ pub struct Options {
     policy: PathBuf,
     /// A complete snapshot of the retained observations, including objections.
     #[arg(long)]
-    records: PathBuf,
+    records: Option<PathBuf>,
+    /// Select a claim and verify the receiver's declared purpose.
+    #[arg(long, requires = "purpose")]
+    claim: Option<String>,
+    #[arg(long, requires = "claim")]
+    purpose: Option<String>,
     /// Evaluation time, as Unix seconds.
     #[arg(long)]
-    at: u64,
+    at: Option<u64>,
+    /// Recompute changed facts relative to an earlier evaluation time.
+    #[arg(long)]
+    since: Option<u64>,
     /// Simulate the loss of these receipts without rewriting history.
     #[arg(long)]
     withdraw: Vec<String>,
@@ -281,33 +289,166 @@ fn evaluate(
     json!({"claims":rows,"changed":changed,"evaluated":visited})
 }
 
-// verus-boundary 67faf58610a673aae4ab27d702b5146014f392d52cf4ebc98432a356b802c337 Binds receiver and observation files to the evaluation time and requested withdrawals.
-pub fn query(opts: &Options) -> Result<Value> {
+// verus-boundary 49151d7388e16c501fbbfeaebb5983cd8b5ca8fbd8a1a511a9cbfd26eeedf7a7 Projects a matching native trace or adoption record into receiver fields and preserves unknown observations.
+fn project(claim: &str, rule: &Value, loc: &Value, answer: &Value) -> Result<Value> {
+    let request = &loc["request"];
+    let source = name(loc, "source")?;
+    let condition = name(request, "criterion")?;
+    let revision = name(rule, "revision")?;
+    let object = name(rule, "object")?;
+    let (matches, state) = match source {
+        "trace" => {
+            let same = request["candidate"] == revision
+                && answer["candidate"] == revision
+                && request["repository"].is_string()
+                && request["repository"] == answer["repository"]
+                && request["run"].is_u64()
+                && request["run"] == answer["run"]
+                && request["collection_attempt"].is_u64()
+                && request["collection_attempt"] == answer["trace"]["attempt"]
+                && request["unit"].is_string()
+                && request["unit"] == answer["unit"]
+                && request.get("collection").is_none();
+            (same, &answer["criterion_verdict"])
+        }
+        "adoption" => {
+            let same = request["host_commit"] == revision
+                && answer["host_commit"] == revision
+                && answer["asset"] == request["asset"]
+                && answer["report_sha256"].is_string()
+                && answer["report_sha256"] == loc["report_sha256"];
+            (same, &answer["state"])
+        }
+        _ => return Err(format!("{claim}: unsupported origin {source}")),
+    };
+    let bound = matches && condition == object && answer["criterion"] == object;
+    let positive =
+        source == "trace" && state == "observed" || source == "adoption" && state == "adopted";
+    let negative =
+        source == "trace" && state == "conflict" || source == "adoption" && state == "mismatch";
+    Ok(
+        json!({"claim":claim,"object":object,"revision":revision,"purpose":rule["purpose"],"source":source,
+        "locator":format!("{source}:{condition}"),"issued":loc["issued"],"expires":loc["expires"],
+        "kind":if bound && negative {"refutes"}else{"supports"},"readable":bound && (positive||negative)}),
+    )
+}
+
+// verus-boundary 5e7dd7d3fa6588de7327dc2209dc5cab03829745343073b74628c822c4913834 Decodes receiver-owned origin requests and invokes the corresponding native reader, retaining original diagnostics.
+fn originals(
+    catalogs: &mut crate::catalog::Catalogs<'_>,
+    policy: &Value,
+    records: &mut Value,
+) -> Result<Value> {
+    let mut originals = json!({});
+    for (claim, rule) in policy.as_object().ok_or("expected claims")? {
+        let Some(locators) = rule.get("origins") else {
+            continue;
+        };
+        for (id, locator) in locators.as_object().ok_or("expected named origins")? {
+            if id.is_empty() || records.get(id).is_some() {
+                return Err(format!("duplicate or empty origin {id}"));
+            }
+            let parse = |e: serde_json::Error| format!("{id}: {e}");
+            let q = &locator["request"];
+            let result = match name(locator, "source")? {
+                "trace" => crate::trace::query(
+                    catalogs,
+                    &serde_json::from_value(q.clone()).map_err(parse)?,
+                ),
+                "adoption" => crate::releases::adoption(
+                    catalogs,
+                    &serde_json::from_value(q.clone()).map_err(parse)?,
+                ),
+                _ => return Err(format!("{id}: unsupported origin")),
+            }
+            .unwrap_or_else(|reason| json!({"reason":reason}));
+            records[id] = project(claim, rule, locator, &result)?;
+            originals[id] = result;
+        }
+    }
+    Ok(originals)
+}
+
+// verus-boundary 0d4bb6175860fb0910bc6c1be9d594fcdeb387c88a881dde3c0b1a71524da4f3 Resolves policy, evaluation time and original records and returns the affected claims and proofs.
+pub fn query(catalogs: &mut crate::catalog::Catalogs<'_>, opts: &Options) -> Result<Value> {
     let policy = file(&opts.policy)?;
-    let records = file(&opts.records)?;
-    let original = admit(&policy, &records, opts.at, &BTreeSet::new())?;
+    if let Some(claim) = &opts.claim {
+        if name(&policy[claim], "purpose")? != opts.purpose.as_deref().ok_or("missing purpose")? {
+            return Err(format!("{claim}: purpose mismatch"));
+        }
+    }
+    let at = match opts.at {
+        Some(t) => t,
+        None => std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|e| e.to_string())?
+            .as_secs(),
+    };
+    let since = opts.since.unwrap_or(at);
+    if since > at {
+        return Err("comparison starts after evaluation".into());
+    }
+    let mut records = opts
+        .records
+        .as_deref()
+        .map(file)
+        .transpose()?
+        .unwrap_or_else(|| json!({}));
+    let retained = records.as_object().ok_or("expected records object")?;
+    for (id, r) in retained {
+        if matches!(r["source"].as_str(), Some("trace" | "adoption")) {
+            return Err(format!("{id}: live authorities require an original"));
+        }
+    }
+    let declared = admit(&policy, &records, at, &BTreeSet::new())?;
+    order(&declared)?;
+    let observed = originals(catalogs, &policy, &mut records)?;
+    let original = admit(&policy, &records, since, &BTreeSet::new())?;
     let sorted = order(&original)?;
     let base = evaluate(&original, &sorted, None);
-    let mut result = if opts.withdraw.is_empty() {
+    let mut result = if opts.withdraw.is_empty() && at == since {
         base
     } else {
         let updated = admit(
             &policy,
             &records,
-            opts.at,
+            at,
             &opts.withdraw.iter().cloned().collect(),
         )?;
         evaluate(&updated, &sorted, Some(&base))
     };
-    result["at"] = json!(opts.at);
+    if let Some(claim) = &opts.claim {
+        result["decision"] =
+            json!({"claim":claim,"purpose":opts.purpose,"answer":result["claims"][claim]})
+    }
+    result["at"] = json!(at);
+    result["since"] = json!(since);
     result["withdraw"] = json!(opts.withdraw);
     result["scope"] = policy;
+    result["originals"] = observed;
     Ok(result)
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn observed_claim_requires_the_declared_subject_and_version() {
+        let scope =
+            json!({"object":"c","revision":"a","purpose":"verify","sources":["trace"],"any":[]});
+        let locator = json!({"source":"trace","issued":1,"expires":3,"request":{"criterion":"c","candidate":"a","repository":"o/r","run":22,"collection_attempt":1,"unit":"u"}});
+        let mut response = json!({"criterion":"c","criterion_verdict":"observed","candidate":"a","repository":"o/r","run":22,"unit":"u","trace":{"attempt":1}});
+        let inspect = |v: &Value| project("a", &scope, &locator, v).unwrap();
+        assert_eq!(inspect(&response)["readable"], true);
+        response["candidate"] = json!("other");
+        assert_eq!(inspect(&response)["readable"], false);
+        response["candidate"] = json!("a");
+        response["criterion_verdict"] = json!("unknown");
+        assert_eq!(inspect(&response)["readable"], false);
+        response["criterion_verdict"] = json!("conflict");
+        assert_eq!(inspect(&response)["kind"], "refutes");
+        response["trace"]["attempt"] = json!(2);
+        assert_ne!(inspect(&response)["kind"], "refutes");
+    }
     fn setup() -> (Value, Value) {
         let mut policy = json!({});
         let mut records = json!({});
@@ -331,6 +472,30 @@ mod tests {
                 assert_eq!(same_premises(&x, &y), before == after);
                 assert_eq!(path_ready(&y), after == 15);
             }
+        }
+    }
+    #[test]
+    fn out_of_order_correction_and_expiry_match_full_recomputation() {
+        let (policy, mut records) = setup();
+        records["fix"] = records["a"].clone();
+        records["fix"]["kind"] = json!("corrects");
+        records["fix"]["target"] = json!("bad");
+        records["fix"]["issued"] = json!(4);
+        records["fix"]["expires"] = json!(6);
+        records["bad"] = records["a"].clone();
+        records["bad"]["kind"] = json!("refutes");
+        records["c"]["expires"] = json!(5);
+        let initial = admit(&policy, &records, 2, &BTreeSet::new()).unwrap();
+        let sorted = order(&initial).unwrap();
+        let mut base = evaluate(&initial, &sorted, None);
+        assert_eq!(base["claims"]["a"]["status"], "conflict");
+        for (time, usable) in [(4, true), (5, true), (6, false)] {
+            let facts = admit(&policy, &records, time, &BTreeSet::new()).unwrap();
+            let local = evaluate(&facts, &sorted, Some(&base));
+            assert_eq!(local["claims"], evaluate(&facts, &sorted, None)["claims"]);
+            assert_eq!(local["claims"]["output"]["reusable"], usable);
+            assert!(!local["evaluated"].as_array().unwrap().contains(&json!("d")));
+            base = local;
         }
     }
     #[test]

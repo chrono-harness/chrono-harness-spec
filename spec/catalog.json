@@ -58,10 +58,11 @@
       "acceptance": [
         "支持或反驳必须适用于同一来源权限、对象、版本和用途。缺失前提、冲突、无效来源和循环推导不能放行。",
         "撤销保留独立替代，丢失反证不能解除冲突，更正须明确对应同一来源和原记录。",
-        "撤回后的受影响命题与同一输入完整重算一致，未变化分支可复用已有结果。"
+        "撤回后的受影响命题与同一输入完整重算一致，未变化分支可复用已有结果。",
+        "按接收方指定的命题和用途从运行或采用原件取得证据。错对象、错版本、过期和原件不可用均不能形成肯定依据。"
       ],
       "requires": ["spec/concept-graph"],
-      "evidence": ["https://github.com/chrono-harness/chrono-harness-spec/issues/28", "https://github.com/chrono-harness/chrono-harness-spec/issues/29"]
+      "evidence": ["https://github.com/chrono-harness/chrono-harness-spec/issues/28", "https://github.com/chrono-harness/chrono-harness-spec/issues/29", "https://github.com/chrono-harness/chrono-harness-spec/issues/51"]
     },
     {
       "id": "spec/decision-window",

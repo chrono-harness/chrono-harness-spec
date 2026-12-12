@@ -77,7 +77,11 @@ chrono-spec trace --criterion "$ID" --repository "$REPO" --candidate "$SHA" --ru
 }
 ```
 
-`records.json` 由调用方从已验来源提供，键是不可重用的原件 ID。下例使用相对 Unix 纪元的合成秒数。
+接收方可以在命题中登记 `origins`，使用者执行 `chrono-spec assess --policy policy.json --claim use --purpose install`。默认使用系统 Unix 秒，可用 `--at` 指定求值时刻，`--since` 比较同一组记录在前一时刻的结论。命题的 object 是完整条件 ID，revision 是运行的候选或采用方提交。sources 列入有权说明该事实的 trace 或 adoption。
+
+origins 的键是唯一原件 ID，值含 source、issued、expires 和 request。有效区间由接收方规定，包含起始秒，不含截止秒。request 按命令的长参数填写 JSON，连字符改为下划线。trace 需要 criterion、repository、candidate、run、collection_attempt、unit。adoption 需要 criterion、tag、asset、received、host_commit 和 report，另在 request 外固定已认证报告的 report_sha256。原件路径相对于执行目录。结果的 originals 保留各来源回答，claims 列出完整路径、缺项及反证，changed 标识受影响的命题。合同只支持其声明的运行事实，不能推导程序读过所有输入或满足全部需求。
+
+另有独立认证记录时可传 `--records`，该文件不得冒用 trace 或 adoption。键是不可重用的原件 ID。下例使用相对 Unix 纪元的合成秒数。
 
 ```json
 {

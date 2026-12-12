@@ -13,7 +13,8 @@ mod tests;
 use github::{CommandGithub, Github};
 type Result<T> = std::result::Result<T, String>;
 
-#[derive(clap::Args)]
+#[derive(clap::Args, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Adoption {
     /// Requirement@release-commit:criterion:text-digest.
     #[arg(long)]
@@ -37,6 +38,7 @@ pub struct Adoption {
     operation: Option<String>,
     /// Present the chain starting with the host entry point.
     #[arg(long)]
+    #[serde(default)]
     reverse: bool,
 }
 
