@@ -1,6 +1,6 @@
 [tools."http:chrono-mise-install"]
-version = "0.1.11"
+version = "0.1.15"
 bin = "chrono-mise-install"
 [tools."http:chrono-mise-install".platforms]
-linux-x64 = { url = "https://github.com/chrono-harness/chrono-harness-distribution/releases/download/v0.1.11/chrono-distribution-linux-x86_64", checksum = "sha256:5d578deddc9ac04503a4cd768d69d9abd29492bd9d947d67b20f98eb7ec0a8f0" }
-macos-arm64 = { url = "https://github.com/chrono-harness/chrono-harness-distribution/releases/download/v0.1.11/chrono-distribution-macos-aarch64", checksum = "sha256:4d0b97e308c75086ed9062a87fc68dbd699209a0d62515bcb3668a21ceb27f1c" }
+linux-x64 = { url = "https://github.com/chrono-harness/chrono-harness-distribution/releases/download/v0.1.15/chrono-distribution-linux-x86_64", checksum = "sha256:7f48b10ff1ca7ca46b5c1557a5b34b6ed0970050722d9f6c4805d8178a7f545c" }
+macos-arm64 = { url = "https://github.com/chrono-harness/chrono-harness-distribution/releases/download/v0.1.15/chrono-distribution-macos-aarch64", checksum = "sha256:b43a3ac1f5e486c7f7cd2d4887bd7bb86742424a91b39510c661f32e4c2f9e78" }
