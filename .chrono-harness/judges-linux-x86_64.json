@@ -21,7 +21,7 @@
     {
       "id": "filemap",
       "executable": ".chrono-harness/bin/chrono-judge-filemap",
-      "sha256": "f4136fdcd1aa0de971f33806fbc4321ceeb70cdb9edbdb2cd84658f5b964a1cb",
+      "sha256": "67bf8e52efd786dec5cb58631a4fd7bc4a9836146ba605ab2dec7ab6eef4094f",
       "argv": [
         "--protocol",
         "chrono-judge/v1"
@@ -33,12 +33,12 @@
       "modes": [
         "evaluate"
       ],
-      "version": "0.1.15"
+      "version": "0.1.18"
     },
     {
       "id": "projects",
       "executable": ".chrono-harness/bin/chrono-judge-projects",
-      "sha256": "fa233bef640332c2e87a346e04fb7e213b91eb3e9cad2b17a87cae28a1b3611c",
+      "sha256": "fef2c7fab52bb9cb4de86428f1f034af6a1d16ae203709e0be500bb0a833dfa2",
       "argv": [
         "--protocol",
         "chrono-judge/v1"
@@ -52,7 +52,7 @@
       "modes": [
         "evaluate"
       ],
-      "version": "0.1.19"
+      "version": "0.1.25"
     },
     {
       "id": "routes",
@@ -75,7 +75,7 @@
     {
       "id": "cost",
       "executable": ".chrono-harness/bin/chrono-judge-cost",
-      "sha256": "340e7693cd67673e3574f76471a891c0630418bd6faa9b1d0f22301ade504be4",
+      "sha256": "3f2d50697407e9ae462bab23810c3b585e6eab702f055e2ce2b0b96e6a53438e",
       "argv": [
         "--protocol",
         "chrono-judge/v1"
@@ -88,12 +88,12 @@
       "modes": [
         "evaluate"
       ],
-      "version": "0.1.8"
+      "version": "0.1.9"
     },
     {
       "id": "mixed",
       "executable": ".chrono-harness/bin/chrono-judge-mixed",
-      "sha256": "024f2a9256f9254da94972457d8004bb0fe140eb5276e1eaf8b3323ab872795f",
+      "sha256": "ef1381bff8f8f800c4458999e9f351dcfa1c5bde2ed921172d3e43413d36494b",
       "argv": [
         "--protocol",
         "chrono-judge/v1"
@@ -107,12 +107,12 @@
       "modes": [
         "evaluate"
       ],
-      "version": "0.1.11"
+      "version": "0.1.12"
     },
     {
       "id": "workflow",
       "executable": ".chrono-harness/bin/chrono-judge-workflow",
-      "sha256": "47ea720332c75e215f1853850b391f83b63bb507de2b627b88b84df97416848b",
+      "sha256": "0fccb6793a61e851b95a57a15d7847faa2b8b0d1826f23725977d60617db24c7",
       "argv": [
         "--protocol",
         "chrono-judge/v1"
@@ -129,7 +129,7 @@
       "modes": [
         "evaluate"
       ],
-      "version": "0.1.12"
+      "version": "0.1.16"
     }
   ]
 }

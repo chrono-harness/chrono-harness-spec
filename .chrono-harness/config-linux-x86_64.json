@@ -83,13 +83,13 @@
         "id": "installed-filemap",
         "location": ".chrono-harness/bin/chrono-judge-filemap",
         "presence": "present",
-        "sha256": "f4136fdcd1aa0de971f33806fbc4321ceeb70cdb9edbdb2cd84658f5b964a1cb"
+        "sha256": "67bf8e52efd786dec5cb58631a4fd7bc4a9836146ba605ab2dec7ab6eef4094f"
       },
       {
         "id": "installed-projects",
         "location": ".chrono-harness/bin/chrono-judge-projects",
         "presence": "present",
-        "sha256": "fa233bef640332c2e87a346e04fb7e213b91eb3e9cad2b17a87cae28a1b3611c"
+        "sha256": "fef2c7fab52bb9cb4de86428f1f034af6a1d16ae203709e0be500bb0a833dfa2"
       },
       {
         "id": "installed-routes",
@@ -101,25 +101,25 @@
         "id": "installed-cost",
         "location": ".chrono-harness/bin/chrono-judge-cost",
         "presence": "present",
-        "sha256": "340e7693cd67673e3574f76471a891c0630418bd6faa9b1d0f22301ade504be4"
+        "sha256": "3f2d50697407e9ae462bab23810c3b585e6eab702f055e2ce2b0b96e6a53438e"
       },
       {
         "id": "installed-mixed",
         "location": ".chrono-harness/bin/chrono-judge-mixed",
         "presence": "present",
-        "sha256": "024f2a9256f9254da94972457d8004bb0fe140eb5276e1eaf8b3323ab872795f"
+        "sha256": "ef1381bff8f8f800c4458999e9f351dcfa1c5bde2ed921172d3e43413d36494b"
       },
       {
         "id": "installed-workflow",
         "location": ".chrono-harness/bin/chrono-judge-workflow",
         "presence": "present",
-        "sha256": "47ea720332c75e215f1853850b391f83b63bb507de2b627b88b84df97416848b"
+        "sha256": "0fccb6793a61e851b95a57a15d7847faa2b8b0d1826f23725977d60617db24c7"
       },
       {
         "id": "installed-inputs",
         "location": ".chrono-harness/bin/chrono-inputs",
         "presence": "present",
-        "sha256": "0bf060c7fffcfc875110a2f86154c40e2101849f6fcbfbab8e449344abdb8c47"
+        "sha256": "9b5d9c7c9c94af631af876066241704724ba78628513675b9bcd37191ef9bf27"
       },
       {
         "id": "installed-harness",
@@ -131,25 +131,25 @@
         "id": "installed-worktree",
         "location": ".chrono-harness/bin/chrono-worktree",
         "presence": "present",
-        "sha256": "75bb7c95c640d9784474e8cfe1b8deb630a911f1e2ddaf5cb819cf0c9addae2a"
+        "sha256": "8047a9375feefdca9b16483ebf2cb9182f9c09440e7198e27ced4c2c0100af81"
       },
       {
         "id": "installed-ci",
         "location": ".chrono-harness/bin/chrono-ci",
         "presence": "present",
-        "sha256": "0bf00e297a52d8dba0f698861cc44e44953e8a73b96a7c9ff925c9452e7c00cb"
+        "sha256": "7aa0d709cd82701fd0a72521929099639d3211b80de41b11524f22fb1bebe911"
       },
       {
         "id": "installed-judge-ci",
         "location": ".chrono-harness/bin/chrono-judge-ci",
         "presence": "present",
-        "sha256": "59a2fca0f1a099a4c825e842072391f691de192e5e86a171c26ad3b1d9793a0a"
+        "sha256": "b01519ef70a0acc95284baea5464ceda840c91850c8ebbf6fa1c84aea4f5a259"
       },
       {
         "id": "proof-verus-launcher",
         "location": ".chrono-harness/bin/verus",
         "presence": "present",
-        "sha256": "c5911ee43c7a92c49a48d2c8646c604d252a38c71c87bda88ad4d33eb9e7e0fc"
+        "sha256": "e3ae645e2621ca57ad29425dbd440fde8ea6e9616b051daf8d08951849530cb8"
       }
     ],
     "credential_environment": [
@@ -345,7 +345,7 @@
       "version_argv": [
         "--version"
       ],
-      "expected_version": "chrono-judge-filemap 0.1.15"
+      "expected_version": "chrono-judge-filemap 0.1.18"
     },
     {
       "id": "chrono-judge-registration",
@@ -363,7 +363,7 @@
       "version_argv": [
         "--version"
       ],
-      "expected_version": "chrono-judge-mixed 0.1.11"
+      "expected_version": "chrono-judge-mixed 0.1.12"
     },
     {
       "id": "chrono-judge-projects",
@@ -372,7 +372,7 @@
       "version_argv": [
         "--version"
       ],
-      "expected_version": "chrono-judge-projects 0.1.19"
+      "expected_version": "chrono-judge-projects 0.1.25"
     },
     {
       "id": "chrono-judge-routes",
@@ -390,7 +390,7 @@
       "version_argv": [
         "--version"
       ],
-      "expected_version": "chrono-judge-ci 0.1.21"
+      "expected_version": "chrono-judge-ci 0.1.24"
     },
     {
       "id": "chrono-harness",
@@ -408,7 +408,7 @@
       "version_argv": [
         "--version"
       ],
-      "expected_version": "chrono-worktree 0.1.27"
+      "expected_version": "chrono-worktree 0.1.28"
     },
     {
       "id": "chrono-ci",
@@ -417,7 +417,7 @@
       "version_argv": [
         "--version"
       ],
-      "expected_version": "chrono-ci 0.1.23"
+      "expected_version": "chrono-ci 0.1.27"
     },
     {
       "id": "chrono-judge-cost",
@@ -426,7 +426,7 @@
       "version_argv": [
         "--version"
       ],
-      "expected_version": "chrono-judge-cost 0.1.8"
+      "expected_version": "chrono-judge-cost 0.1.9"
     },
     {
       "id": "chrono-judge-workflow",
@@ -435,7 +435,7 @@
       "version_argv": [
         "--version"
       ],
-      "expected_version": "chrono-judge-workflow 0.1.12"
+      "expected_version": "chrono-judge-workflow 0.1.16"
     },
     {
       "id": "chrono-inputs",
@@ -444,7 +444,7 @@
       "version_argv": [
         "--version"
       ],
-      "expected_version": "chrono-inputs 0.1.11"
+      "expected_version": "chrono-inputs 0.1.19"
     },
     {
       "id": "verus",
@@ -453,7 +453,7 @@
       "version_argv": [
         "--version"
       ],
-      "expected_version": "Verus\n  Version: 0.2026.04.24.f8e1704\n  Profile: release\n  Platform: linux_x86_64\n  Toolchain: 1.95.0-x86_64-unknown-linux-gnu"
+      "expected_version": "Verus\n  Version: 0.2026.12.06.d8ac11a\n  Profile: release\n  Platform: linux_x86_64\n  Toolchain: 1.100.1-x86_64-unknown-linux-gnu (overridden by environment variable RUSTUP_TOOLCHAIN)"
     },
     {
       "id": "rustup",
@@ -461,11 +461,11 @@
       "resolution": "PATH-once",
       "version_argv": [
         "run",
-        "1.95.0",
+        "1.100.1",
         "cargo",
         "--version"
       ],
-      "expected_version": "cargo 1.95.0 (f2d3ce0bd 2026-03-21)"
+      "expected_version": "cargo 1.100.1 (3acc79c0c 2026-11-05)"
     }
   ],
   "semantic_fields": [],

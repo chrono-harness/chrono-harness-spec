@@ -35,8 +35,8 @@ jobs:
         env:
           PLATFORM: ${{ matrix.platform }}
         run: |
-          rustup toolchain install 1.95.0 --profile minimal
-          rustup run 1.95.0 cargo build --release --locked
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup run 1.100.1 cargo build --release --locked
           target/release/chrono-spec --spec-dir entry/spec show main/coverage-claims | jq -e '.requirement.id == "main/coverage-claims"'
           mkdir dist
           cp target/release/chrono-spec "dist/chrono-spec-$PLATFORM"
