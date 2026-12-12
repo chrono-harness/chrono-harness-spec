@@ -15,6 +15,155 @@ trait Host {
     fn call(&self, tool: &str, args: &[&str], input: Option<&Value>) -> Result<Vec<u8>>;
 }
 
+struct Provider<'a> {
+    local: Local<'a>,
+    locale: &'a str,
+    online: bool,
+}
+
+// verus-boundary 187d7dfec5a20b562ef492516e55d5da8445e72151a8eea895ef71de50259a4d Reads a pinned Git tree locally or over HTTPS and reconstructs the declared guide inputs in a temporary directory.
+fn provider_graph(
+    provider: &Provider<'_>,
+    repo: &str,
+    commit: &str,
+    catalog: &Value,
+) -> Result<Value> {
+    let host = &provider.local;
+    let mut tree = BTreeMap::new();
+    if provider.online {
+        let endpoint = format!("repos/{repo}/git/trees/{commit}?recursive=1");
+        let response = unique_json(&host.call("gh", &["api", &endpoint], None)?)?;
+        if response["truncated"] != false {
+            return Err(format!("{repo}: incomplete tree"));
+        }
+        for item in list(&response, "tree")? {
+            if item["type"] == "tree" {
+                continue;
+            }
+            let path = field(item, "path")?.to_owned();
+            if tree.insert(path, field(item, "mode")?.to_owned()).is_some() {
+                return Err("duplicate tree path".into());
+            }
+        }
+    } else {
+        let files = host.call("git", &["ls-tree", "-rz", commit], None)?;
+        for item in std::str::from_utf8(&files)
+            .map_err(|e| e.to_string())?
+            .split_terminator('\0')
+        {
+            let (info, path) = item.split_once('\t').ok_or("malformed tree")?;
+            tree.insert(
+                path.to_owned(),
+                info.split_once(' ').ok_or("malformed mode")?.0.to_owned(),
+            );
+        }
+    }
+    let fetch = |path: &str| {
+        if provider.online {
+            let path = path
+                .split('/')
+                .map(|part| {
+                    percent_encoding::utf8_percent_encode(part, percent_encoding::NON_ALPHANUMERIC)
+                        .to_string()
+                })
+                .collect::<Vec<_>>()
+                .join("/");
+            let url = format!("https://raw.githubusercontent.com/{repo}/{commit}/{path}");
+            host.call(
+                "curl",
+                &[
+                    "--disable",
+                    "--proto",
+                    "=https",
+                    "--fail",
+                    "--silent",
+                    "--show-error",
+                    &url,
+                ],
+                None,
+            )
+        } else {
+            host.call("git", &["show", &format!("{commit}:{path}")], None)
+        }
+    };
+    let mut docs = json!({});
+    for (name, mode) in &tree {
+        if name == BINDINGS
+            || name == FILEMAP
+            || name
+                .strip_prefix(".chrono-harness/filemap.")
+                .is_some_and(|s| s.ends_with(".json") && !s.contains('/'))
+        {
+            if mode != "100644" && mode != "100755" {
+                return Err(format!("expected regular {name}"));
+            }
+            docs[name] = unique_json(&fetch(name)?)?;
+        }
+    }
+    let enabled = list(&docs, BINDINGS)?.iter().any(|v| v["kind"] == "rule");
+    let mut request = json!({"repository":repo,"commit":commit,"path":FILEMAP,"bindings_path":BINDINGS,"documents":docs,"tree":tree});
+    let mut matched = [true; 2];
+    if enabled {
+        if tree.contains_key(".chrono-harness/instructions/manifest.json") {
+            return Err("manifest requires generated instruction evidence".into());
+        }
+        let scratch = tempfile::tempdir().map_err(|e| e.to_string())?;
+        std::fs::create_dir(scratch.path().join(".chrono-harness")).map_err(|e| e.to_string())?;
+        let mut digests = BTreeMap::new();
+        for path in [".chrono-harness/rules.json", "CLAUDE.md", "AGENTS.md"] {
+            let dest = scratch.path().join(path);
+            match tree.get(path).map(String::as_str) {
+                Some("100644" | "100755") => {
+                    let data = fetch(path)?;
+                    let digest: String = Sha256::digest(&data)
+                        .iter()
+                        .map(|b| format!("{b:02x}"))
+                        .collect();
+                    digests.insert(path, digest);
+                    std::fs::write(dest, data).map_err(|e| e.to_string())?
+                }
+                Some("120000") if path == "AGENTS.md" && fetch(path)? == b"CLAUDE.md" => {
+                    std::os::unix::fs::symlink("CLAUDE.md", dest).map_err(|e| e.to_string())?;
+                }
+                None if path == "AGENTS.md" => (),
+                _ => return Err(format!("missing or unsupported {path}")),
+            }
+        }
+        let locale = format!("CHRONO_INSTRUCTIONS_LOCALE={}", provider.locale);
+        let trace = Local(scratch.path()).call(
+            "env",
+            &[
+                &locale,
+                "chrono-instructions",
+                "rules",
+                "--host-root",
+                ".",
+                "--trace",
+                "--embedded",
+            ],
+            None,
+        )?;
+        let observed = unique_json(&trace)?;
+        for (i, part) in ["selection", "guide"].into_iter().enumerate() {
+            let path = field(&observed[part], "path")?;
+            matched[i] = digests
+                .get(path)
+                .is_some_and(|v| observed[part]["sha256"] == v.as_str());
+        }
+        request["rules_trace"] = observed;
+    }
+    // The catalog reader already obtained this product's bytes at the index pin.
+    assemble(
+        host,
+        repo,
+        commit,
+        catalog,
+        request,
+        catalog["repository"] == repo,
+        matched,
+    )
+}
+
 struct Local<'a>(&'a Path);
 impl Host for Local<'_> {
     // verus-boundary 41ed1a312b63c5b0e71ca8051b71157e8cc580b56142fcfe3bae0907fbe3a028 Invokes registered programs and transports request bytes, exit status and diagnostics.
@@ -53,7 +202,7 @@ impl Host for Local<'_> {
     }
 }
 
-// verus-boundary 1efdfbb78bdf14605d4dbcf4b7b0c57d95e1fc199eca3df906ef61fc4303e3c1 Projects the pinned criterion list and host bytes into the registration request and decodes inputs for admits_host.
+// verus-boundary 6856c267203d60fbdf9c2609fbafb77a93a0553036772cc4db44d648e9c8ca03 Builds the main host request from the fixed checkout and the bytes observed by the installed rule reader.
 fn host_graph(host: &dyn Host, repo: &str, commit: &str, catalog: &Value) -> Result<Value> {
     let files = host.call("git", &["ls-tree", "-rz", commit], None)?;
     let mut tree = BTreeMap::new();
@@ -83,14 +232,7 @@ fn host_graph(host: &dyn Host, repo: &str, commit: &str, catalog: &Value) -> Res
     }) {
         documents[path] = unique_json(&read(path)?)?;
     }
-    let mut criteria = Vec::new();
-    for requirement in list(catalog, "requirements")? {
-        let key = field(requirement, "id")?;
-        for value in list(requirement, "acceptance")? {
-            criteria.push(format!("{key}@{commit}:criterion:{}", label(value)));
-        }
-    }
-    let mut request = json!({"repository":repo,"commit":commit,"path":FILEMAP,"criteria":criteria,
+    let mut request = json!({"repository":repo,"commit":commit,"path":FILEMAP,
          "bindings_path":BINDINGS,"documents":documents,"tree":tree});
     let mut matched = [true; 2];
     if list(&request["documents"], BINDINGS)?
@@ -112,6 +254,27 @@ fn host_graph(host: &dyn Host, repo: &str, commit: &str, catalog: &Value) -> Res
         }
         request["rules_trace"] = trace;
     }
+    assemble(host, repo, commit, catalog, request, same_catalog, matched)
+}
+
+// verus-boundary fe0177d9c1389e11140625d02891752ede843a796ac0c32b23567e489799d47f Encodes catalog criteria and extracts the registration identity for admits_host.
+fn assemble(
+    host: &dyn Host,
+    repo: &str,
+    commit: &str,
+    catalog: &Value,
+    mut request: Value,
+    same_catalog: bool,
+    matched: [bool; 2],
+) -> Result<Value> {
+    let mut criteria = Vec::new();
+    for requirement in list(catalog, "requirements")? {
+        let key = field(requirement, "id")?;
+        for value in list(requirement, "acceptance")? {
+            criteria.push(format!("{key}@{commit}:criterion:{}", label(value)));
+        }
+    }
+    request["criteria"] = json!(criteria);
     let result = unique_json(&host.call(
         "chrono-judge-registration",
         &["criterion-bindings-v1"],
@@ -389,7 +552,7 @@ impl Snapshot {
         Ok(())
     }
 
-    // verus-boundary 451926fb9b0db6a86d170258fbf53f9290073b7e7c9baafa11442c1b87486e72 Encodes condition diagnostics alongside the projection checked by reach, parents_valid and closed_set.
+    // verus-boundary 9e1f44e63be6874699c33bfce889cfafd5b7b775e5dc7e2ff93ae5e9136b3b28 Resolves scoped selectors against fixed node keys and renders results of the verified reachability checks.
     fn select(mut self, opts: &Options) -> Result<Value> {
         let resolve = |id: &String| {
             self.requirements
@@ -400,12 +563,21 @@ impl Snapshot {
         let mut root = opts.start.clone();
         if let Some(id) = &opts.start {
             if !self.nodes.contains_key(id) {
-                let candidates: Vec<_> = self
+                let mut candidates: Vec<_> = self
                     .nodes
                     .iter()
-                    .filter(|(_, node)| node["key"] == id.as_str())
+                    .filter(|(key, node)| match id.split_once("::") {
+                        Some((owner, short)) => {
+                            key.split_once('@').is_some_and(|(name, _)| name == owner)
+                                && node["key"] == short
+                        }
+                        None => node["key"] == id.as_str(),
+                    })
                     .map(|(k, _)| k.clone())
                     .collect();
+                if candidates.iter().any(|k| k.starts_with("main@")) {
+                    candidates.retain(|k| k.starts_with("main@"));
+                }
                 match candidates.as_slice() {
                     [key] => root = Some(key.clone()),
                     [] if self.gaps.is_empty() && self.condition_gaps.is_empty() => {
@@ -502,7 +674,7 @@ impl Snapshot {
     }
 }
 
-// verus-boundary 5be0e4d19df14d571d98cf737971ef86f4bc049c7e9502a1666c8379a1ea093c Reads pinned catalogs and decodes separate repository and criterion diagnostics.
+// verus-boundary 43d83dc0e716d1a1e026dc0993c8734bdf2e79f3ebd0f639b5e96401ba16e6d2 Reads each selected catalog and its declared owner sources and records diagnostics by source or criterion.
 pub fn query(catalogs: &mut Catalogs<'_>, opts: &Options) -> Result<Value> {
     for r in &opts.relation {
         if !LINKS.contains(&r.as_str()) {
@@ -517,6 +689,8 @@ pub fn query(catalogs: &mut Catalogs<'_>, opts: &Options) -> Result<Value> {
         .to_owned();
     for repo in catalogs.repositories() {
         let revision = catalogs.pins.get(&repo).cloned();
+        let locale = catalogs.hosts.get(&repo).cloned();
+        let checkout = catalogs.checkout(&repo);
         let local = Local(&root);
         let mut host_commit = None;
         if repo == MAIN
@@ -540,11 +714,25 @@ pub fn query(catalogs: &mut Catalogs<'_>, opts: &Options) -> Result<Value> {
         }
         match catalogs.load(&repo) {
             Ok(doc) => {
-                let host_result = host_commit
-                    .as_ref()
-                    .map(|rev| host_graph(&local, &repo, rev, doc));
+                let host_result = if let Some(locale) = locale {
+                    let provider = Provider {
+                        local: Local(checkout.as_deref().unwrap_or(&root)),
+                        locale: &locale,
+                        online: checkout.is_none(),
+                    };
+                    Some(provider_graph(
+                        &provider,
+                        &repo,
+                        revision.as_deref().ok_or("missing pin")?,
+                        doc,
+                    ))
+                } else {
+                    host_commit
+                        .as_ref()
+                        .map(|rev| host_graph(&local, &repo, rev, doc))
+                };
                 let identity = match &host_result {
-                    Some(Ok(_)) => host_commit.unwrap(),
+                    Some(Ok(_)) if repo == MAIN => host_commit.unwrap(),
                     _ => revision.unwrap_or_else(|| label(doc)),
                 };
                 snapshot.catalog(&repo, &identity, doc)?;
@@ -596,6 +784,44 @@ pub fn plan(paths: &[PathBuf]) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn qualified_selectors_disambiguate_owners_without_shadowing_host_files() {
+        let resolve = |owners: &[&str], name: &str| {
+            let mut s = Snapshot::default();
+            for owner in owners {
+                let mut v = doc();
+                v["repository"] = json!(format!("{PREFIX}{owner}"));
+                v["nodes"] = json!([{"kind":"document","key":"README.md","stage":"registration","instance":"host","source":"FILEMAP"}]);
+                v["edges"] = json!([]);
+                s.fragment(&v).unwrap();
+            }
+            s.select(&Options {
+                start: Some(name.to_string()),
+                reverse: false,
+                relation: vec![],
+                fragment: vec![],
+            })
+        };
+        assert!(
+            resolve(&["spec", "ci"], "README.md")
+                .unwrap_err()
+                .contains("ambiguous")
+        );
+        let owners = ["main", "ci", "spec"];
+        assert!(
+            resolve(&owners, "README.md").unwrap()["start"]
+                .as_str()
+                .unwrap()
+                .starts_with("main@")
+        );
+        assert!(
+            resolve(&owners, "ci::README.md").unwrap()["start"]
+                .as_str()
+                .unwrap()
+                .starts_with("ci@")
+        );
+        assert!(resolve(&owners, "unknown::README.md").is_err());
+    }
     #[test]
     fn a_short_key_only_identifies_one_fixed_endpoint() {
         let opts = Options {
