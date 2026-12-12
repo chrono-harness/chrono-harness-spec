@@ -10,6 +10,43 @@ const TAG: &str = "v0.1.22";
 const COMMIT: &str = "71714ad17d32301e0ca1f5cb3f59acbf5258fad2";
 
 struct NoDefinitions;
+
+#[test]
+fn adoption_requires_the_received_asset_and_an_execution_on_that_revision() {
+    let opts = Adoption {
+        criterion: String::new(),
+        tag: "v0.1.2".into(),
+        asset: "tool".into(),
+        received: "binary".into(),
+        report: "report".into(),
+        host_commit: COMMIT.into(),
+        operation: None,
+        reverse: false,
+    };
+    let digest = crate::trace::sha(b"real");
+    let asset = json!({"digest":format!("sha256:{digest}")});
+    let mut receipt = json!({"request":{"candidate":COMMIT},"runner":{"sha256":digest,"path":"tool","version":"0.1.2"}});
+    assert_eq!(
+        join_asset(&opts, &asset, b"real", &receipt).unwrap()["state"],
+        "adopted"
+    );
+    assert_eq!(
+        join_asset(&opts, &asset, b"other", &receipt).unwrap()["state"],
+        "mismatch"
+    );
+    receipt["runner"]["version"] = json!("0.1.1");
+    assert_eq!(
+        join_asset(&opts, &asset, b"real", &receipt).unwrap()["reason"],
+        "runner version"
+    );
+    receipt["request"]["candidate"] = json!("other");
+    assert_eq!(
+        join_asset(&opts, &asset, b"real", &receipt).unwrap()["reason"],
+        "host revision"
+    );
+    assert!(join_asset(&opts, &asset, b"real", &json!({"tools":["tool"]})).is_err());
+    assert!(used_tool(&receipt, Some("execute")).is_err());
+}
 impl FixedCatalogReader for NoDefinitions {
     fn read(&self, _: &str, _: &str, _: Option<&Path>) -> Result<Vec<u8>> {
         panic!("unexpected external definition")

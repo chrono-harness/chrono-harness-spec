@@ -75,8 +75,8 @@ fn list<'a>(row: &'a Value, name: &str) -> Result<&'a [Value]> {
         .ok_or_else(|| format!("expected {name} array"))
 }
 
-// verus-boundary 63f84791e723fd64658b2bf65f8a2655123bbf59244cc42d800d1bedc5818a94 Derives a deterministic content label for local catalog definitions, not an authentication token.
-fn label(value: &Value) -> String {
+// verus-boundary ba684c4668b43e254ebbf063f377d5d11b39531d4cd61c1d81419cddafecbe5a Derives a deterministic content label for local catalog definitions, not an authentication token.
+pub(crate) fn label(value: &Value) -> String {
     Sha1::digest(value.to_string().as_bytes())
         .iter()
         .map(|b| format!("{b:02x}"))

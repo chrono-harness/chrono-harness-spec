@@ -13,6 +13,202 @@ mod tests;
 use github::{CommandGithub, Github};
 type Result<T> = std::result::Result<T, String>;
 
+#[derive(clap::Args)]
+pub struct Adoption {
+    /// Requirement@release-commit:criterion:text-digest.
+    #[arg(long)]
+    criterion: String,
+    #[arg(long)]
+    tag: String,
+    /// Exact public asset name.
+    #[arg(long)]
+    asset: String,
+    /// Unpacked, independently received release binary.
+    #[arg(long)]
+    received: std::path::PathBuf,
+    /// Consumer SHA authenticated by the caller from its run.
+    #[arg(long)]
+    host_commit: String,
+    /// Native check.json of the authenticated consumer.
+    #[arg(long)]
+    report: std::path::PathBuf,
+    /// Select an executed operation, or use the check runner itself.
+    #[arg(long)]
+    operation: Option<String>,
+    /// Present the chain starting with the host entry point.
+    #[arg(long)]
+    reverse: bool,
+}
+
+// verus-boundary c2df28fef54b30a42a278bc5ead0a0cce6012371a01bca0753b9e60035f565cd Locates a unique execution in native reports. Installed tool declarations are not executions.
+fn used_tool(report: &Value, operation: Option<&str>) -> Result<Value> {
+    let Some(op) = operation else {
+        let r = &report["runner"];
+        if r["version"].as_str().is_none_or(str::is_empty) {
+            return Err("missing runner version".into());
+        }
+        return Ok(
+            json!({"entry":r["path"],"sha256":r["sha256"],"version":r["version"],"source":"/runner"}),
+        );
+    };
+    let mut hits = Vec::new();
+    for pointer in ["/tests/executed", "/response/evidence/executed"] {
+        for (i, row) in report
+            .pointer(pointer)
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .enumerate()
+        {
+            if row["operation"] != op {
+                continue;
+            }
+            let p = &row["receipt"]["process"];
+            if !p["exit_code"].is_number() || row["receipt"]["operation"] != op {
+                return Err(format!("unbound operation {op}"));
+            }
+            hits.push(json!({"operation":op,"entry":p["executable"],"sha256":p["sha256"],"exit_code":p["exit_code"],"source":format!("{pointer}/{i}/receipt/process")}));
+        }
+    }
+    if hits.len() != 1 {
+        return Err(format!(
+            "expected one execution of {op}, found {}",
+            hits.len()
+        ));
+    }
+    Ok(hits.remove(0))
+}
+
+// verus-boundary a3b2183b54672838466557b9a5c9f532669c07fd0a31a87c09bd3d94e0f5c83e Joins a published asset, its independently received bytes and an authenticated execution report.
+fn join_asset(opts: &Adoption, asset: &Value, bytes: &[u8], report: &Value) -> Result<Value> {
+    let digest = crate::trace::sha(bytes);
+    let expected = asset["digest"]
+        .as_str()
+        .and_then(|s| s.strip_prefix("sha256:"))
+        .ok_or("missing public asset digest")?;
+    let actual = report
+        .get("candidate")
+        .unwrap_or(&report["request"]["candidate"]);
+    let used = used_tool(report, opts.operation.as_deref())?;
+    if !actual.is_string()
+        || !used["sha256"].is_string()
+        || used["entry"].as_str().is_none_or(str::is_empty)
+    {
+        return Err("missing consumer identity or executable receipt".into());
+    }
+    let mismatch = if actual != &opts.host_commit
+        || report["request"]
+            .get("candidate")
+            .is_some_and(|x| x != actual)
+    {
+        Some("host revision")
+    } else if digest != expected {
+        Some("received asset digest")
+    } else if used["sha256"] != expected {
+        Some("executed binary digest")
+    } else if opts.operation.is_none() && used["version"] != opts.tag.trim_start_matches('v') {
+        Some("runner version")
+    } else {
+        None
+    };
+    Ok(
+        json!({"state":if mismatch.is_some(){"mismatch"}else{"adopted"},"reason":mismatch,"expected_sha256":expected,"received_sha256":digest,
+        "execution":used,"host_commit":actual,"report":opts.report,"asset":opts.asset,"url":asset["browser_download_url"]}),
+    )
+}
+
+// verus-boundary 1caf0e4a9212af070131c0b84c96a81bd543a910e622f84bafc547e330aa9274 Reads the original GitHub Release and tag catalog, then checks the supplied condition and native host evidence.
+pub fn adoption(catalogs: &mut Catalogs<'_>, opts: &Adoption) -> Result<Value> {
+    let (requirement, tail) = opts
+        .criterion
+        .split_once('@')
+        .ok_or("expected fixed condition")?;
+    let repo = crate::catalog::owner(requirement)?;
+    if !valid_tag(&opts.tag) || !crate::catalog::valid_oid(&opts.host_commit) {
+        return Err("expected exact release and host commit".into());
+    }
+    let tag = &opts.tag;
+    let encoded = tag.replace('+', "%2B");
+    let gh = &CommandGithub;
+    let Some(metadata) = github::api(gh, &format!("repos/{repo}/releases/tags/{encoded}"), true)?
+    else {
+        return Ok(json!({"state":"unknown","reason":"release missing"}));
+    };
+    if metadata["draft"] != false {
+        return Ok(json!({"state":"unknown","reason":"unpublished"}));
+    }
+    let commit = github::tag_commit(gh, &repo, tag, &encoded)?;
+    let snapshot = github::catalog_at(gh, &GitCatalogReader, &repo, &commit)?;
+    let release = evaluate(
+        &repo,
+        catalogs.load(&repo)?,
+        tag,
+        Some(&metadata),
+        Some(&commit),
+        &snapshot,
+    )?;
+    let Snapshot::Catalog(doc) = snapshot else {
+        return Ok(json!({"state":"unknown","reason":"tag catalog unavailable","release":release}));
+    };
+    let found = doc["requirements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["id"] == requirement)
+        .flat_map(|r| r["acceptance"].as_array().into_iter().flatten())
+        .find(|a| tail == format!("{commit}:criterion:{}", crate::concepts::label(a)));
+    let Some(condition) = found else {
+        return Ok(
+            json!({"state":"mismatch","reason":"condition or tag commit","release":release}),
+        );
+    };
+    let assets: Vec<_> = metadata["assets"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|a| a["name"] == opts.asset)
+        .collect();
+    if assets.len() != 1 {
+        return Ok(
+            json!({"state":"unknown","reason":"missing or ambiguous asset","release":release}),
+        );
+    }
+    let check = || -> Result<Value> {
+        let bytes = std::fs::read(&opts.received)
+            .map_err(|e| format!("{}: {e}", opts.received.display()))?;
+        let report =
+            std::fs::read(&opts.report).map_err(|e| format!("{}: {e}", opts.report.display()))?;
+        let mut result = join_asset(
+            opts,
+            assets[0],
+            &bytes,
+            &crate::catalog::unique_json(&report)?,
+        )?;
+        result["report_sha256"] = json!(crate::trace::sha(&report));
+        Ok(result)
+    };
+    let mut result = check().unwrap_or_else(|e| json!({"state":"unknown","reason":e}));
+    result["release"] = release;
+    result["criterion"] = json!(opts.criterion);
+    result["condition"] = condition.clone();
+    if result["state"] == "adopted" {
+        let mut chain = vec![
+            json!(opts.criterion),
+            json!(commit),
+            json!(tag),
+            json!(opts.asset),
+            result["received_sha256"].clone(),
+            json!(opts.host_commit),
+            result["execution"]["entry"].clone(),
+        ];
+        if opts.reverse {
+            chain.reverse();
+        }
+        result["path"] = json!(chain);
+    }
+    Ok(result)
+}
+
 #[derive(Clone, Debug)]
 enum Snapshot {
     Absent,
