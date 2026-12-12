@@ -7,29 +7,44 @@ use std::path::{Path, PathBuf};
 
 #[derive(clap::Args)]
 pub struct Options {
-    /// Full ID of a condition of ci/collect-original-reports.
+    /// Narrow the query to a pinned catalog criterion.
     #[arg(long)]
-    criterion: String,
+    criterion: Option<String>,
     #[arg(long)]
     repository: String,
     #[arg(long)]
-    candidate: String,
+    candidate: Option<String>,
     #[arg(long)]
     run: u64,
     /// Attempt confirmed from the collection artifact, independent of the producer.
     #[arg(long)]
     collection_attempt: u64,
     #[arg(long)]
-    unit: String,
+    unit: Option<String>,
+    #[arg(long, conflicts_with = "collection")]
+    job_id: Option<u64>,
+    #[arg(long, conflicts_with = "collection")]
+    failure_id: Option<String>,
     /// Extracted collection artifact, rooted at gather.json.
-    #[arg(long)]
-    collection: PathBuf,
+    #[arg(long,requires_all=["candidate","original","unit"])]
+    collection: Option<PathBuf>,
     /// Independently received unit check.json.
-    #[arg(long)]
-    original: PathBuf,
+    #[arg(long, requires = "collection")]
+    original: Option<PathBuf>,
     /// Reverse the query from this recorded effective input identity.
     #[arg(long)]
     input: Option<String>,
+}
+
+struct Archive<'a> {
+    repository: &'a str,
+    candidate: &'a str,
+    run: u64,
+    collection_attempt: u64,
+    unit: &'a str,
+    collection: &'a Path,
+    original: &'a Path,
+    input: Option<&'a str>,
 }
 
 // verus-boundary 13ee6bafa041d7dbbd8f62e42d16ceec5632446ced09ad6cbebbe41945246b8c Computes the digest of actual bytes using the SHA-256 library.
@@ -146,8 +161,8 @@ fn operations(report: &Value) -> Result<Vec<Value>> {
     Ok(out)
 }
 
-// verus-boundary 40460d0cdbb9fedeae9b56f809ed0b04543e5008071f36536570aacb69c623ee Joins gather, manifest and runner reports by the supplied fixed run and endpoint identities. The caller authenticates the archives.
-fn inspect(opts: &Options) -> Result<Value> {
+// verus-boundary 3c6626e85af1e4180d3d6030bb89db08b77b5a3ceab9d857788b6567de6f5897 Decodes caller-authenticated archives and checks the manifest locators, scopes, digests and report identities.
+fn inspect(opts: &Archive<'_>) -> Result<Value> {
     let read = |name: &str| member(&opts.collection, Path::new(name));
     let gather = unique_json(&read("gather.json")?)?;
     let g = &gather["result"];
@@ -256,35 +271,253 @@ fn inspect(opts: &Options) -> Result<Value> {
     Ok(result)
 }
 
-// verus-boundary be5e99a446df69ea32b1e8a22a170c30b0a3fa6d0bfdac430ea9a7d61ef8f7ec Resolves a pinned catalog condition and reports the scope of incoming product relationships separately from runner evidence.
+// verus-boundary a33e1b9b924bb353f7367720fecee71c97337dd862b204978f5c9494fe6a9bd6 Transports CLI selectors and archive or CI records into registered observations, using trace_registered for unique binding.
 pub fn query(catalogs: &mut Catalogs<'_>, opts: &Options) -> Result<Value> {
-    if !opts.criterion.starts_with("ci/collect-original-reports@")
-        || !opts
-            .criterion
-            .ends_with(":criterion:b635307fda9c28632122ecffb1627c751a4832de")
-    {
-        return Err("expected fixed ci/collect-original-reports byte-equality criterion".into());
+    let mut graph = concepts::trace_catalog(catalogs, opts.criterion.as_deref())?;
+    let trace = if let Some(collection) = &opts.collection {
+        let archive = Archive {
+            repository: &opts.repository,
+            candidate: opts.candidate.as_deref().ok_or("missing candidate")?,
+            run: opts.run,
+            collection_attempt: opts.collection_attempt,
+            unit: opts.unit.as_deref().ok_or("missing unit")?,
+            collection,
+            original: opts.original.as_deref().ok_or("missing original")?,
+            input: opts.input.as_deref(),
+        };
+        inspect(&archive).unwrap_or_else(|reason| json!({"state":"unverified","reason":reason}))
+    } else {
+        let independent = graph["entries"].as_array().unwrap().iter().any(|e| {
+            e["contracts"][0]["contract"] == "report-bytes/v1" && e["incomplete"] == false
+        });
+        live(&concepts::Local(Path::new(".")), opts, independent)?
+    };
+    let mut selected = json!("unknown");
+    for item in graph["entries"].as_array_mut().unwrap() {
+        let entries = item["contracts"].as_array().unwrap();
+        let result =
+            if !crate::catalog_policy::trace_registered(entries.len(), item["incomplete"] != false)
+            {
+                json!({"state":"unknown","reason":"missing, incomplete or ambiguous registration"})
+            } else {
+                assess(entries[0]["contract"].as_str().unwrap(), &trace)
+            };
+        if opts.criterion.is_some() {
+            selected = result["state"].clone()
+        }
+        item["observation"] = result;
     }
-    let graph = concepts::query(
-        catalogs,
-        &concepts::Options {
-            start: Some(opts.criterion.clone()),
-            reverse: true,
-            fragment: vec![],
-            relation: vec!["acceptance".into(), "requires".into()],
-        },
-    )?;
-    let trace =
-        inspect(opts).unwrap_or_else(|reason| json!({"state":"unverified","reason":reason}));
     Ok(
-        json!({"schema":"chrono-trace/v1","criterion":opts.criterion,"run":opts.run,"candidate":opts.candidate,"repository":opts.repository,"unit":opts.unit,
-        "direction":if opts.input.is_some(){"input-to-condition"}else{"condition-to-input"},"trace":trace,"catalog":graph}),
+        json!({"schema":"chrono-trace/v1","criterion":opts.criterion,"run":opts.run,"candidate":opts.candidate.as_deref().or_else(||trace["judgment"]["candidate"].as_str()),"repository":opts.repository,"unit":opts.unit,
+        "direction":if opts.input.is_some(){"input-to-condition"}else if opts.failure_id.is_some(){"failure-to-condition"}else if opts.criterion.is_some(){"condition-to-input"}else{"run-to-condition"},
+        "trace":trace,"catalog":graph,"criterion_verdict":selected}),
     )
+}
+
+// verus-boundary 165828f2816676a9b83f76de0864c36a6820ac92220f8680caf80183d9864a74 Decodes contract-specific CI receipt fields and source pointers, delegating attempt ordering to trace_order.
+fn assess(contract: &str, trace: &Value) -> Value {
+    let unknown = |reason: &str| json!({"state":"unknown","reason":reason});
+    if !matches!(contract, "report-bytes/v1" | "attempts/v1" | "process/v1") {
+        return unknown("unsupported evidence contract");
+    }
+    if trace.get("state").is_some() {
+        return match (contract, trace["state"].as_str()) {
+            ("report-bytes/v1", Some("equal")) => {
+                json!({"state":"observed","source":"/trace/comparison","scope":"supplied bytes only"})
+            }
+            ("report-bytes/v1", Some("conflict")) => {
+                json!({"state":"conflict","source":"/trace/comparison"})
+            }
+            _ => unknown("archive does not establish this observation"),
+        };
+    }
+    if trace["status"] != "resolved" {
+        return unknown("see trace.diagnostics");
+    }
+    let Some(units) = trace["units"].as_array().filter(|a| !a.is_empty()) else {
+        return unknown("missing producer");
+    };
+    let mut sources = vec![];
+    for (i, u) in units.iter().enumerate() {
+        let path = format!("/trace/units/{i}");
+        match contract {
+            "attempts/v1" => {
+                let (Some(p), Some(l), Some(c)) = (
+                    u["attempt"].as_u64(),
+                    u["latest_job_attempt"].as_u64(),
+                    trace["attempt"].as_u64(),
+                ) else {
+                    return unknown(&format!("{path}: missing attempt"));
+                };
+                if !crate::catalog_policy::trace_order(p, l, c) {
+                    return json!({"state":"conflict","source":path,"reason":"attempt order"});
+                }
+                sources.push(path);
+            }
+            "process/v1" => {
+                for (j, op) in u["operations"].as_array().into_iter().flatten().enumerate() {
+                    let p = &op["process"];
+                    if p["state"] == "observed"
+                        && op["operation"].is_string()
+                        && p["declared_stdin_sha256"].is_string()
+                        && (p["exit_code"].is_number()
+                            || p["exit_signal"].is_number()
+                            || p["failure_code"].is_string())
+                    {
+                        sources.push(format!("{path}/operations/{j}/process"));
+                    }
+                }
+            }
+            _ => {
+                if u["report_bytes_equal"] == false
+                    || u["original_report_sha256"].is_string()
+                        && u["original_report_sha256"] != u["report_sha256"]
+                {
+                    return json!({"state":"conflict","source":format!("{path}/original_report_sha256")});
+                }
+                if u["report_bytes_equal"] != true
+                    || !u["report_sha256"].is_string()
+                    || u["original_report_sha256"] != u["report_sha256"]
+                {
+                    return unknown(&format!("{path}: missing independent original"));
+                }
+                sources.push(format!("{path}/report_bytes_equal"));
+            }
+        }
+    }
+    if sources.is_empty() {
+        return unknown("missing operation receipt");
+    }
+    json!({"state":"observed","sources":sources,"scope":"only the linked records, not universal acceptance or inferred reads"})
+}
+
+// verus-boundary 1faf08a3555d36162526889d7b9106c7938527c0f110fe2c11cdf20583d3e1af Marshals trace-run-v1 requests, validates the returned identities and projects operation selectors.
+fn live(host: &dyn concepts::Host, opts: &Options, independent: bool) -> Result<Value> {
+    let mut request =
+        json!({"repository":opts.repository,"run_id":opts.run,"attempt":opts.collection_attempt});
+    if independent {
+        request["verify_originals"] = json!(true)
+    }
+    if let Some(unit) = &opts.unit {
+        request["unit"] = json!(unit)
+    }
+    if let Some(job) = opts.job_id {
+        request["job_id"] = json!(job)
+    }
+    if let Some(failure) = &opts.failure_id {
+        request["failure_id"] = json!(failure)
+    }
+    let mut result = unique_json(&host.call("chrono-ci", &["trace-run-v1"], Some(&request))?)?;
+    if result["schema"] != "chrono-ci-trace/v1"
+        || result["repository"] != opts.repository
+        || result["run_id"] != opts.run
+        || result["attempt"] != opts.collection_attempt
+    {
+        return Err("wrong run or producer response".into());
+    }
+    match result["status"].as_str() {
+        Some("transport" | "conflict" | "missing") => return Ok(result),
+        Some("resolved") => (),
+        _ => return Err("unsupported CI trace state".into()),
+    }
+    let candidate = result["judgment"]["candidate"]
+        .as_str()
+        .filter(|v| valid_oid(v))
+        .ok_or("missing candidate identity")?;
+    if opts.candidate.as_deref().is_some_and(|c| c != candidate) {
+        return Err("wrong candidate".into());
+    }
+    let units = result["units"]
+        .as_array_mut()
+        .ok_or("missing unit evidence")?;
+    let mut seen = std::collections::BTreeSet::new();
+    for unit in units.iter() {
+        let key = unit["unit"].as_str().ok_or("missing unit name")?;
+        if !seen.insert(key)
+            || opts.unit.as_deref().is_some_and(|u| u != key)
+            || opts.job_id.is_some_and(|job| unit["job_id"] != job)
+            || unit["attempt"]
+                .as_u64()
+                .is_none_or(|a| a == 0 || a > opts.collection_attempt)
+        {
+            return Err(format!("ambiguous or mismatched producer: {key}"));
+        }
+    }
+    units.retain_mut(|u| {
+        let unit_match = opts.input.as_ref().is_none_or(|id| {
+            u["inputs"]["request_digest"] == *id || u["inputs"]["identity"] == *id
+        });
+        let mut operation_match = false;
+        if let Some(ops) = u["operations"].as_array_mut() {
+            ops.retain(|op| {
+                let p = &op["process"];
+                let matched = unit_match
+                    || opts.input.as_ref().is_some_and(|id| {
+                        p["stdin_write"]["sha256"] == *id || p["declared_stdin_sha256"] == *id
+                    });
+                let selected = matched
+                    && opts
+                        .failure_id
+                        .as_ref()
+                        .is_none_or(|id| op["operation"] == *id && op["status"] != "passed");
+                operation_match |= selected;
+                selected
+            });
+        }
+        operation_match || unit_match
+    });
+    if units.is_empty() {
+        result["status"] = json!("missing");
+        result["diagnostics"] = json!(["no matching unit input"]);
+    }
+    Ok(result)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    struct Ci(Value);
+    impl concepts::Host for Ci {
+        fn call(&self, tool: &str, args: &[&str], input: Option<&Value>) -> Result<Vec<u8>> {
+            assert_eq!((tool, args), ("chrono-ci", &["trace-run-v1"][..]));
+            assert_eq!(
+                input.unwrap(),
+                &json!({"repository":"o/r","run_id":12,"attempt":2,"unit":"u","verify_originals":true})
+            );
+            Ok(self.0.to_string().into_bytes())
+        }
+    }
+    #[test]
+    fn reverse_input_matches_receipt_and_rejects_wrong_run_or_unit() {
+        let mut opts = Options {
+            criterion: None,
+            repository: "o/r".into(),
+            candidate: None,
+            run: 12,
+            collection_attempt: 2,
+            unit: Some("u".into()),
+            job_id: None,
+            failure_id: None,
+            collection: None,
+            original: None,
+            input: Some("a".repeat(64)),
+        };
+        let mut host = Ci(
+            json!({"schema":"chrono-ci-trace/v1","repository":"o/r","run_id":12,"attempt":2,"status":"resolved","judgment":{"candidate":"c".repeat(40)},"units":[{"unit":"u","attempt":1,"operations":[{"operation":"one","process":{"stdin_write":{"sha256":"a".repeat(64)}}},{"operation":"other"}]}]}),
+        );
+        let view = live(&host, &opts, true).unwrap();
+        assert_eq!(view["units"][0]["operations"].as_array().unwrap().len(), 1);
+        assert_eq!(view["units"][0]["operations"][0]["operation"], "one");
+        opts.input = Some("b".repeat(64));
+        assert_eq!(live(&host, &opts, true).unwrap()["status"], "missing");
+        opts.candidate = Some("e".repeat(40));
+        assert!(live(&host, &opts, true).unwrap_err().contains("candidate"));
+        opts.candidate = None;
+        host.0["units"][0]["unit"] = json!("other");
+        assert!(live(&host, &opts, true).unwrap_err().contains("producer"));
+        host.0["attempt"] = json!(1);
+        assert!(live(&host, &opts, true).unwrap_err().contains("run"));
+    }
     #[test]
     fn bytes_must_match_each_other_and_the_publication() {
         let wanted = json!(sha(b"abc"));
@@ -318,5 +551,30 @@ mod tests {
         assert_eq!(rows[1]["process_exit"], 2);
         r["tests"]["executed"][1]["operation"] = json!("wrong");
         assert!(operations(&r).is_err());
+    }
+
+    #[test]
+    fn only_report_bytes_follow_the_archive_comparison() {
+        let mut archive = json!({"state":"equal","comparison":{"state":"equal"}});
+        assert_eq!(assess("report-bytes/v1", &archive)["state"], "observed");
+        for other in ["process/v1", "attempts/v1", "unknown/v2"] {
+            assert_eq!(assess(other, &archive)["state"], "unknown");
+        }
+        archive["state"] = json!("conflict");
+        assert_eq!(assess("report-bytes/v1", &archive)["state"], "conflict");
+    }
+
+    #[test]
+    fn production_attempts_and_processes_do_not_prove_original_bytes() {
+        let mut t = json!({"status":"resolved","attempt":2,"units":[{"unit":"a","attempt":1,"latest_job_attempt":2,"operations":[{"operation":"build","process":{"state":"observed","exit_code":1,"stdin_read":"unknown","declared_stdin_sha256":"a".repeat(64)}}]}]});
+        assert_eq!(assess("attempts/v1", &t)["state"], "observed");
+        assert_eq!(assess("process/v1", &t)["state"], "observed");
+        assert_eq!(assess("report-bytes/v1", &t)["state"], "unknown");
+        t["units"][0]["attempt"] = json!(3);
+        assert_eq!(assess("attempts/v1", &t)["state"], "conflict");
+        t["units"][0]["operations"] = json!([]);
+        assert_eq!(assess("process/v1", &t)["state"], "unknown");
+        t["status"] = json!("transport");
+        assert_eq!(assess("attempts/v1", &t)["state"], "unknown");
     }
 }

@@ -42,13 +42,14 @@
     {
       "id": "spec/trace-report",
       "title": "追到原始运行报告及其输入",
-      "behavior": "trace 从固定条件、运行和单元复核两个归档中的报告，按输入身份返回操作和目录下游。",
+      "behavior": "trace 根据负责仓的固定条件登记和运行身份读取原件，按输入或失败反查操作、判定和使用方。可独立复核两个归档。",
       "acceptance": [
         "列明汇总与生产尝试、清单、报告路径和实收摘要，区分收集状态与实际判定。",
-        "错候选、错误输入、重复条目和缺原件不能证明一致。不同字节指出首次差异。"
+        "错候选、错误输入、重复条目和缺原件不能证明一致。不同字节指出首次差异。",
+        "按固定的源文件绑定解析运行合同。缺证、冲突和未知合同保留范围，进程声明和写入均不单独证明读取。"
       ],
       "requires": ["spec/concept-graph", "ci/collect-original-reports"],
-      "evidence": ["https://github.com/chrono-harness/chrono-harness-spec/issues/27"]
+      "evidence": ["https://github.com/chrono-harness/chrono-harness-spec/issues/27", "https://github.com/chrono-harness/chrono-harness-spec/issues/50"]
     },
     {
       "id": "spec/claim-assessment",

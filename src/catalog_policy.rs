@@ -78,6 +78,20 @@ pub fn may_reuse(supported: bool, opposed: bool) -> bool {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(result =>
+    ensures result == (0 < producer && producer <= latest && latest <= collection)
+))]
+pub fn trace_order(producer: u64, latest: u64, collection: u64) -> bool {
+    producer > 0 && producer <= latest && latest <= collection
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result =>
+    ensures result == (count == 1 && !gap)
+))]
+pub fn trace_registered(count: usize, gap: bool) -> bool {
+    count == 1 && !gap
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result =>
     ensures result == (version == 2 || allow_v1 && version == 1)
 ))]
 pub fn catalog_schema(version: u64, allow_v1: bool) -> bool {
