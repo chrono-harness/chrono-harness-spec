@@ -71,6 +71,17 @@
       "evidence": ["https://github.com/chrono-harness/chrono-harness-spec/issues/30"]
     },
     {
+      "id": "spec/adoption",
+      "title": "核对公开版本与实收及运行身份",
+      "behavior": "adoption 连接固定发行条件、标签提交、平台资产及实际宿主回执。",
+      "acceptance": [
+        "标签务必指向该条件所在的提交，实收文件、公开摘要和程序执行回执一致才确认使用。",
+        "反查和回退保留原版本与实际入口。缺少原件保留未知，错绑指出冲突。"
+      ],
+      "requires": ["spec/release-queries", "spec/concept-graph"],
+      "evidence": ["https://github.com/chrono-harness/chrono-harness-spec/issues/33"]
+    },
+    {
       "id": "spec/release-queries",
       "title": "从公开发行追溯产品的实际变更",
       "behavior": "release 按固定标签查询，versions 从具体能力反查正式版、预览及有依据的历史记录。",

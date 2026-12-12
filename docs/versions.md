@@ -37,6 +37,16 @@ mise exec -- chrono-spec versions pr/run-watch
 }
 ```
 
+## 宿主实际用了哪个发行物
+
+先从标签提交的目录获得完整条件 ID。运行方从已核实的宿主运行取得候选提交和原始 check.json，从公开 Release 取得相应平台的原始可执行文件。运行方负责认证宿主和报告来源。
+
+```sh
+chrono-spec adoption --criterion "$ID" --tag "$TAG" --asset "$NAME" --received "$BINARY" --host-commit "$CANDIDATE" --report "$REPORT"
+```
+
+默认核对 Runner，加 `--operation ID` 核对唯一执行的操作进程。加 `--reverse` 从宿主入口读回条款。工具读取精确标签的目录，核对条款所属提交、公开资产 SHA-256、实收字节、执行摘要和宿主候选。adopted 只说明实际使用过该资产，不表示执行成功或证明每个条件都在本次覆盖。mismatch 给出冲突字段。缺原件、缺少执行回执或只有声明时保留 unknown。回退时用旧标签、旧资产和对应运行回执重新核对。API 和输入格式错误退出 2，成功输出查询结果退出 0。
+
 ## 如何解释缺证
 
 | GitHub 与目录中可核对的输入 | 输出 |
