@@ -269,6 +269,74 @@ pub fn new_definition(method_ok: bool, already_defined: bool) -> bool {
     method_ok && !already_defined
 }
 
+/// Each pop consumes one of at most n queue positions. Every adjacency
+/// scan consumes one of the entries of that finite row.
+#[cfg_attr(verus_keep_ghost,verus_spec(result =>
+    ensures result.is_some() ==> result.unwrap().0.len()==adj.len() && result.unwrap().1.len()==adj.len()
+))]
+pub fn reach(
+    root: usize,
+    adj: &[Vec<usize>],
+    arcs: &[(usize, usize)],
+) -> Option<(Vec<usize>, Vec<usize>)> {
+    let n = adj.len();
+    if root >= n {
+        return None;
+    }
+    let mut depth = Vec::new();
+    let mut parent = Vec::new();
+    #[cfg_attr(verus_keep_ghost,verus_spec(
+        invariant depth.len()<=n,depth.len()==parent.len(),
+        decreases n-depth.len()
+    ))]
+    while depth.len() < n {
+        depth.push(n);
+        parent.push(arcs.len());
+    }
+    let mut queue = Vec::new();
+    queue.push(root);
+    depth[root] = 0;
+    let mut head = 0;
+    #[cfg_attr(verus_keep_ghost,verus_spec(
+        invariant head<=queue.len(),queue.len()<=n,depth.len()==n,parent.len()==n,n==adj.len(),
+        decreases n-head
+    ))]
+    while head < queue.len() {
+        let at = queue[head];
+        if at >= n || depth[at] >= n {
+            return None;
+        }
+        let d = depth[at] + 1;
+        let row = &adj[at];
+        let mut k = 0;
+        #[cfg_attr(verus_keep_ghost,verus_spec(
+            invariant k<=row.len(),head<queue.len(),queue.len()<=n,depth.len()==n,parent.len()==n,
+            decreases row.len()-k
+        ))]
+        while k < row.len() {
+            let e = row[k];
+            if e >= arcs.len() {
+                return None;
+            }
+            let (from, to) = arcs[e];
+            if from != at || to >= n {
+                return None;
+            }
+            if depth[to] == n {
+                if queue.len() >= n || d >= n {
+                    return None;
+                }
+                depth[to] = d;
+                parent[to] = e;
+                queue.push(to);
+            }
+            k += 1;
+        }
+        head += 1;
+    }
+    Some((depth, parent))
+}
+
 /// Distances below n are reachable. Each non-root has a real incoming
 /// arc from a smaller distance. Thus following predecessors terminates.
 #[cfg_attr(verus_keep_ghost,verus_spec(ok =>

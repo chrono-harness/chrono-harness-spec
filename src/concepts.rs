@@ -261,7 +261,7 @@ impl Snapshot {
         Ok(())
     }
 
-    // verus-boundary 34a91cb50ba2e2ab6a2b77fc0b72a3521dfe873f76eb06e46399468441c96f9e Resolves public selector and fragment IDs to fixed catalog records, assembling a scoped adjacency list.
+    // verus-boundary a5f036a97ba66b423c0349d76c54ad4981b6b6a056bb77b49153fb277133402c Resolves public selector and fragment IDs to fixed catalog records, assembling a scoped adjacency list.
     fn select(mut self, opts: &Options) -> Result<Value> {
         let resolve = |id: &String| {
             self.requirements
@@ -317,20 +317,8 @@ impl Snapshot {
             for (i, &(a, _)) in arcs.iter().enumerate() {
                 adj[a].push(i);
             }
-            let mut depth = vec![n; n];
-            let mut parent_edge = vec![arcs.len(); n];
-            let mut queue = VecDeque::from([root]);
-            depth[root] = 0;
-            while let Some(at) = queue.pop_front() {
-                for &edge in &adj[at] {
-                    let next = arcs[edge].1;
-                    if depth[next] == n {
-                        depth[next] = depth[at] + 1;
-                        parent_edge[next] = edge;
-                        queue.push_back(next);
-                    }
-                }
-            }
+            let (depth, parent_edge) =
+                crate::catalog_policy::reach(root, &adj, &arcs).ok_or("invalid adjacency index")?;
             if !crate::catalog_policy::parents_valid(root, &arcs, &depth, &parent_edge)
                 || !crate::catalog_policy::closed_set(&arcs, &depth)
             {
