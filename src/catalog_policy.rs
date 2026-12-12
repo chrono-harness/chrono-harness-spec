@@ -3,6 +3,20 @@
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
+/// An observed host may only attach to its own immutable source and revision.
+#[cfg_attr(verus_keep_ghost, verus_spec(result =>
+    ensures result == (same_owner && same_revision && same_catalog && same_selection && same_guide)
+))]
+pub fn admits_host(
+    same_owner: bool,
+    same_revision: bool,
+    same_catalog: bool,
+    same_selection: bool,
+    same_guide: bool,
+) -> bool {
+    same_owner && same_revision && same_catalog && same_selection && same_guide
+}
+
 /// Index zero denotes no admissible action. Every declared outcome must agree.
 #[cfg_attr(verus_keep_ghost, verus_spec(result =>
     ensures result == (covered && choices.len() > 0 && choices@[0] != 0 &&
