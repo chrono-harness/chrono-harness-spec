@@ -389,7 +389,7 @@ pub fn parse_catalog(
 }
 
 pub struct Catalogs<'a> {
-    folder: PathBuf,
+    pub(crate) folder: PathBuf,
     checkouts: Option<PathBuf>,
     candidates: BTreeMap<String, PathBuf>,
     pub pins: BTreeMap<String, String>,

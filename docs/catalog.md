@@ -18,6 +18,8 @@ mise exec -- chrono-spec versions pr/run-watch
 
 条款身份为能力 ID 加 `@版本`。产品版本来自固定索引，入口本地目录用解析后的 JSON 内容摘要标识。条件与证据再加类型和文本摘要。摘要只作区分，不用于认证。定位使用原始数组位置。跨版本迁移或拆分要显式给出新旧端点，不能复用序号。
 
+入口仓提交 `.chrono-harness/criterion-bindings.json` 后，可直接执行 `chrono-spec graph cost.measure --reverse` 或 `chrono-spec graph README.md`。查询按固定 Git 树取得登记和条款。规则由宿主安装的 `chrono-instructions rules --host-root . --trace --embedded` 核对，选择与受管块文件的摘要须与提交匹配。实际是否被 agent 读取仍需要使用回执。工具不支持、来源不一致或不可读时查阅 `gaps`。多个候选共享短名时，按提示改用完整标识。
+
 使用 `--fragment FILE` 添加一份声明，可重复指定。文件顶层为 `schema` 等于 `chrono-concepts/v1`、仓库全名 `repository`、完整提交 `commit`、数组 `nodes` 与 `edges`。每个节点有 `kind`、`stage`、`instance`、`key` 和 `source`，按 `产品@提交:类型:阶段:实例:键` 引用。阶段和实例中不能有冒号。类型可选 intent、document、source、rule、test、proof、input、operation、artifact、claim、decision、release 或 host。
 
 边用 `from`、`to` 指向完整的固定身份，至少一端是本片段所属仓库和提交的扩展节点。`source` 写原件定位，`relation` 表达 references、implements、checks、produces、consumes、waits、supports、refutes、supersedes、adopts 或 decides。条款的 requires 和 acceptance 由目录提供。只有 requires 前置可沿同类边查询传递依赖。片段来自调用方，不能据此授予权限或启动操作。

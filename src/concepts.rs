@@ -1,13 +1,133 @@
 //! Typed projections over the selected catalog revisions. References are not proof.
-use crate::catalog::{Catalogs, PREFIX, Result, unique_json, valid_oid};
+use crate::catalog::{Catalogs, MAIN, PREFIX, Result, unique_json, valid_oid};
 use serde_json::{Value, json};
 use sha1::{Digest, Sha1};
+use sha2::Sha256;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::path::PathBuf;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+const BINDINGS: &str = ".chrono-harness/criterion-bindings.json";
+const FILEMAP: &str = ".chrono-harness/FILEMAP.json";
+
+trait Host {
+    fn call(&self, tool: &str, args: &[&str], input: Option<&Value>) -> Result<Vec<u8>>;
+}
+
+struct Local<'a>(&'a Path);
+impl Host for Local<'_> {
+    // verus-boundary 41ed1a312b63c5b0e71ca8051b71157e8cc580b56142fcfe3bae0907fbe3a028 Invokes registered programs and transports request bytes, exit status and diagnostics.
+    fn call(&self, tool: &str, args: &[&str], input: Option<&Value>) -> Result<Vec<u8>> {
+        let mut process = Command::new(tool);
+        process
+            .current_dir(self.0)
+            .args(args)
+            .stdin(if input.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = process.spawn().map_err(|e| format!("{tool}: {e}"))?;
+        let write = input.map(|data| {
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(data.to_string().as_bytes())
+        });
+        let out = child
+            .wait_with_output()
+            .map_err(|e| format!("{tool}: {e}"))?;
+        if !out.status.success() {
+            return Err(format!(
+                "{tool}: {}: {}",
+                out.status,
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
+        }
+        write.transpose().map_err(|e| format!("{tool}: {e}"))?;
+        Ok(out.stdout)
+    }
+}
+
+// verus-boundary 3d44011124980bcbe39a554d750e319668e009601845ff291acceea309646a16 Converts fixed Git tree entries, rule observations and registration JSON to the inputs of admits_host.
+fn host_graph(host: &dyn Host, repo: &str, commit: &str, catalog: &Value) -> Result<Value> {
+    let files = host.call("git", &["ls-tree", "-rz", commit], None)?;
+    let mut tree = BTreeMap::new();
+    for entry in std::str::from_utf8(&files)
+        .map_err(|e| e.to_string())?
+        .split_terminator('\0')
+    {
+        let (header, path) = entry.split_once('\t').ok_or("malformed Git tree")?;
+        let mode = header.split_once(' ').ok_or("missing Git mode")?.0;
+        if tree.insert(path, mode).is_some() {
+            return Err(format!("duplicate tree entry {path}"));
+        }
+    }
+    let read = |path: &str| {
+        if !matches!(tree.get(path), Some(&"100644" | &"100755")) {
+            return Err(format!("{repo}@{commit}: missing regular {path}"));
+        }
+        host.call("git", &["show", &format!("{commit}:{path}")], None)
+    };
+    let same_catalog = unique_json(&read("spec/catalog.json")?)? == *catalog;
+    let mut documents = json!({});
+    for path in tree.keys().copied().filter(|p| {
+        *p == FILEMAP
+            || *p == BINDINGS
+            || p.strip_prefix(".chrono-harness/filemap.")
+                .is_some_and(|s| s.ends_with(".json") && !s.contains('/'))
+    }) {
+        documents[path] = unique_json(&read(path)?)?;
+    }
+    let mut request = json!({"repository":repo,"commit":commit,"path":FILEMAP,
+         "bindings_path":BINDINGS,"documents":documents,"tree":tree});
+    let mut matched = [true; 2];
+    if list(&request["documents"], BINDINGS)?
+        .iter()
+        .any(|r| r["kind"] == "rule")
+    {
+        let trace = unique_json(&host.call(
+            "chrono-instructions",
+            &["rules", "--host-root", ".", "--trace", "--embedded"],
+            None,
+        )?)?;
+        for (i, part) in ["selection", "guide"].into_iter().enumerate() {
+            let path = field(&trace[part], "path")?;
+            let digest: String = Sha256::digest(read(path)?)
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect();
+            matched[i] = trace[part]["sha256"] == digest;
+        }
+        request["rules_trace"] = trace;
+    }
+    let result = unique_json(&host.call(
+        "chrono-judge-registration",
+        &["criterion-bindings-v1"],
+        Some(&request),
+    )?)?;
+    if !crate::catalog_policy::admits_host(
+        result["repository"] == repo,
+        result["commit"] == commit,
+        same_catalog,
+        matched[0],
+        matched[1],
+    ) {
+        return Err(format!(
+            "{repo}@{commit}: registration identity mismatch (catalog={same_catalog}, selection={}, guide={})",
+            matched[0], matched[1]
+        ));
+    }
+    Ok(result)
+}
 
 #[derive(clap::Args)]
 pub struct Options {
-    /// Requirement ID or fully qualified node ID. Omit to enumerate the snapshot.
+    /// Unique rule, file, requirement or fully qualified node ID. Omit to enumerate.
     pub start: Option<String>,
     /// Follow incoming links without changing their declared direction.
     #[arg(long, requires = "start")]
@@ -261,7 +381,7 @@ impl Snapshot {
         Ok(())
     }
 
-    // verus-boundary a5f036a97ba66b423c0349d76c54ad4981b6b6a056bb77b49153fb277133402c Resolves public selector and fragment IDs to fixed catalog records, assembling a scoped adjacency list.
+    // verus-boundary f18538975e42ab751ebd5409b20b31488589df08979e0daa80a3a16171d2a4b3 Maps unique selectors and fixed records to the adjacency list checked by reach, parents_valid and closed_set.
     fn select(mut self, opts: &Options) -> Result<Value> {
         let resolve = |id: &String| {
             self.requirements
@@ -269,10 +389,26 @@ impl Snapshot {
                 .cloned()
                 .unwrap_or_else(|| id.clone())
         };
-        let root = opts.start.as_ref().map(resolve);
-        if let Some(id) = &root {
+        let mut root = opts.start.clone();
+        if let Some(id) = &opts.start {
             if !self.nodes.contains_key(id) {
-                return Err(format!("unknown graph start {id}"));
+                let candidates: Vec<_> = self
+                    .nodes
+                    .iter()
+                    .filter(|(_, node)| node["key"] == id.as_str())
+                    .map(|(k, _)| k.clone())
+                    .collect();
+                match candidates.as_slice() {
+                    [key] => root = Some(key.clone()),
+                    [] if self.gaps.is_empty() => return Err(format!("unknown graph start {id}")),
+                    [] => return Err(format!("unresolved graph start {id}: {:?}", self.gaps)),
+                    _ => {
+                        return Err(format!(
+                            "ambiguous graph start {id}: {}",
+                            candidates.join(", ")
+                        ));
+                    }
+                }
             }
         }
         let mut valid = BTreeSet::new();
@@ -346,7 +482,7 @@ impl Snapshot {
     }
 }
 
-// verus-boundary e95154e27910390519b34593fbbf069f5d74a1ce70800c763a3585a779318e3e Loads requested fixed catalogs and explicit input fragments. Failures remain visible in the returned scope.
+// verus-boundary 046bf4fa8a26f8d164e3f74599dfaea64077b2d4133dc82b05039219f21cfc04 Joins the host checkout, fixed catalogs and explicit inputs and reports read failures within the scope.
 pub fn query(catalogs: &mut Catalogs<'_>, opts: &Options) -> Result<Value> {
     for r in &opts.relation {
         if !LINKS.contains(&r.as_str()) {
@@ -354,10 +490,53 @@ pub fn query(catalogs: &mut Catalogs<'_>, opts: &Options) -> Result<Value> {
         }
     }
     let mut snapshot = Snapshot::default();
+    let root = catalogs
+        .folder
+        .parent()
+        .ok_or("missing host root")?
+        .to_owned();
     for repo in catalogs.repositories() {
         let revision = catalogs.pins.get(&repo).cloned();
+        let local = Local(&root);
+        let mut host_commit = None;
+        if repo == MAIN
+            && root
+                .join(BINDINGS)
+                .try_exists()
+                .map_err(|e| e.to_string())?
+        {
+            let oid = local
+                .call("git", &["rev-parse", "--verify", "HEAD^{commit}"], None)
+                .and_then(|b| String::from_utf8(b).map_err(|e| e.to_string()))
+                .map(|v| v.trim().to_owned());
+            match oid {
+                Ok(v) if valid_oid(&v) => host_commit = Some(v),
+                _ => {
+                    snapshot
+                        .gaps
+                        .insert(repo.clone(), "unavailable fixed host revision".into());
+                }
+            }
+        }
         match catalogs.load(&repo) {
-            Ok(doc) => snapshot.catalog(&repo, &revision.unwrap_or_else(|| label(doc)), doc)?,
+            Ok(doc) => {
+                let host_result = host_commit
+                    .as_ref()
+                    .map(|rev| host_graph(&local, &repo, rev, doc));
+                let identity = match &host_result {
+                    Some(Ok(_)) => host_commit.unwrap(),
+                    _ => revision.unwrap_or_else(|| label(doc)),
+                };
+                snapshot.catalog(&repo, &identity, doc)?;
+                if let Some(result) = host_result {
+                    match result {
+                        Ok(fragment) => snapshot.fragment(&fragment)?,
+                        Err(error) => {
+                            snapshot.gaps.insert(repo, error);
+                        }
+                    }
+                }
+            }
             Err(error) => {
                 snapshot.gaps.insert(repo, error);
             }
@@ -388,6 +567,32 @@ pub fn plan(paths: &[PathBuf]) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_short_key_only_identifies_one_fixed_endpoint() {
+        let opts = Options {
+            start: Some("cost.measure".into()),
+            reverse: true,
+            relation: vec![],
+            fragment: vec![],
+        };
+        let mut first = doc();
+        first["nodes"] = json!([{"kind":"rule","key":"cost.measure","stage":"registration",
+            "instance":"one","source":"selection"}]);
+        first["edges"] = json!([]);
+        let mut s = Snapshot::default();
+        s.fragment(&first).unwrap();
+        assert_eq!(
+            s.select(&opts).unwrap()["start"],
+            format!("ci@{REV}:rule:registration:one:cost.measure")
+        );
+        let mut second = first.clone();
+        second["nodes"][0]["instance"] = json!("two");
+        let mut s = Snapshot::default();
+        s.fragment(&first).unwrap();
+        s.fragment(&second).unwrap();
+        let e = s.select(&opts).unwrap_err();
+        assert!(e.contains("ambiguous") && e.contains(":one:") && e.contains(":two:"));
+    }
     #[test]
     fn a_path_must_be_rooted_and_no_reachable_node_can_be_missing() {
         use crate::catalog_policy::{closed_set, parents_valid};
@@ -461,6 +666,80 @@ mod tests {
         assert!(!crate::catalog_policy::valid_cycle(&[(1, 0)], &[0]));
     }
     const REV: &str = "1111111111111111111111111111111111111111";
+    struct Fixture(&'static str);
+    impl Host for Fixture {
+        fn call(&self, tool: &str, args: &[&str], input: Option<&Value>) -> Result<Vec<u8>> {
+            match tool {
+                "git" if args == ["ls-tree", "-rz", REV] => Ok([
+                    "spec/catalog.json",
+                    BINDINGS,
+                    FILEMAP,
+                    ".chrono-harness/filemap.unit.json",
+                    ".chrono-harness/rules.json",
+                    "CLAUDE.md",
+                ]
+                .iter()
+                .map(|p| format!("100644 blob {REV}\t{p}\0"))
+                .collect::<String>()
+                .into_bytes()),
+                "git" => {
+                    assert_eq!(args[0], "show");
+                    let path = args[1].strip_prefix(&format!("{REV}:")).unwrap();
+                    Ok(match path {
+                        BINDINGS => br#"[{"kind":"rule"}]"#.to_vec(),
+                        "CLAUDE.md" if self.0 == "stale" => b"obsolete".to_vec(),
+                        _ => b"{}".to_vec(),
+                    })
+                }
+                "chrono-instructions" => {
+                    assert_eq!(args, ["rules", "--host-root", ".", "--trace", "--embedded"]);
+                    assert!(input.is_none());
+                    let hash = "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a";
+                    Ok(
+                        json!({"selection":{"path":".chrono-harness/rules.json","sha256":hash},
+                        "guide":{"path":"CLAUDE.md","sha256":hash}})
+                        .to_string()
+                        .into_bytes(),
+                    )
+                }
+                "chrono-judge-registration" => {
+                    assert_eq!(args, ["criterion-bindings-v1"]);
+                    let req = input.unwrap();
+                    assert_eq!(req["repository"], MAIN);
+                    assert_eq!(req["commit"], REV);
+                    assert_eq!(
+                        req["documents"][".chrono-harness/filemap.unit.json"],
+                        json!({})
+                    );
+                    assert_eq!(req["tree"][BINDINGS], "100644");
+                    assert_eq!(req["rules_trace"]["guide"]["path"], "CLAUDE.md");
+                    if self.0 == "reject" {
+                        return Err("invalid binding".into());
+                    }
+                    let revision = if self.0 == "other" { "other" } else { REV };
+                    Ok(json!({"repository":MAIN,"commit":revision})
+                        .to_string()
+                        .into_bytes())
+                }
+                _ => panic!("unexpected command"),
+            }
+        }
+    }
+    #[test]
+    fn snapshots_require_the_same_owner_revision_catalog_and_host_bytes() {
+        assert!(host_graph(&Fixture("ok"), MAIN, REV, &json!({})).is_ok());
+        assert!(host_graph(&Fixture("ok"), MAIN, REV, &json!({"changed":true})).is_err());
+        for mode in ["stale", "other", "reject"] {
+            assert!(host_graph(&Fixture(mode), MAIN, REV, &json!({})).is_err());
+        }
+        for omitted in 0..5 {
+            let mut bits = [true; 5];
+            bits[omitted] = false;
+            assert!(!crate::catalog_policy::admits_host(
+                bits[0], bits[1], bits[2], bits[3], bits[4]
+            ));
+        }
+    }
     fn doc() -> Value {
         let a = format!("ci@{REV}:source:dev:one:a");
         let b = format!("ci@{REV}:document:dev:one:b");
