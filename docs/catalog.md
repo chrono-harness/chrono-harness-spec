@@ -22,6 +22,29 @@ mise exec -- chrono-spec versions pr/run-watch
 
 边用 `from`、`to` 指向完整的固定身份，至少一端是本片段所属仓库和提交的扩展节点。`source` 写原件定位，`relation` 表达 references、implements、checks、produces、consumes、waits、supports、refutes、supersedes、adopts 或 decides。条款的 requires 和 acceptance 由目录提供。只有 requires 前置可沿同类边查询传递依赖。片段来自调用方，不能据此授予权限或启动操作。
 
+## 判断一项结论能否复用
+
+接收方用独立维护的政策文件限定目标。下面的 `policy.json` 要求读者按指定版本的报告决定是否复用。生产者名称只代表接收方已经确认的来源身份。
+
+```json
+{
+  "hash": {"object":"unit","revision":"r1","purpose":"reuse","sources":["ci"],"any":[]},
+  "use": {"object":"unit","revision":"r1","purpose":"reuse","sources":[],"any":[["hash"]]}
+}
+```
+
+`records.json` 由调用方从已验来源提供，键是不可重用的原件 ID。下例使用相对 Unix 纪元的合成秒数。
+
+```json
+{
+  "r1": {"claim":"hash","object":"unit","revision":"r1","purpose":"reuse","source":"ci","locator":"job-1/check.json","kind":"supports","issued":90,"expires":110,"readable":true}
+}
+```
+
+执行 `chrono-spec assess --policy policy.json --records records.json --at 100`，查看 `claims.use`。再加 `--withdraw r1` 模拟丢失唯一支持，结果从 supported 变为 unknown。可重复撤回多个 ID。调用方须完整保留反证身份，切勿将当前读不到的原件从输入中删除。命令不会验证来源签名、证明输入全集或读取定位符。退出 0 代表求值成功，使用方须读具体命题的 reusable。
+
+直接依据和每个完整的 `any` 分支分别可支持命题。分支内必须满足所有前提。支持在 issued 时生效，在 expires 时失效。已接纳的 refutes 即使后来不可读也阻止复用；同一来源在较晚时刻提交的有效 corrects 记录须用 target 指向原反证，作用域也须一致。更正本身不提供正面支持。计算撤回时重新判断观测资格，再复用前提未改变的推导。输出 evaluated 表示实际求值的命题，changed 给出含理由变化的结果。
+
 ## 写一项能力
 
 目录的顶层对象有四个字段。`schema` 为整数 2，`repository` 为 GitHub 仓库全名，`requirements` 列出本仓能力，`deliveries` 记录这些能力的版本变化。下面的条款摘写自 chrono-pr。

@@ -26,6 +26,18 @@
       "evidence": ["https://github.com/chrono-harness/chrono-harness-spec/issues/24", "https://github.com/chrono-harness/chrono-harness-spec/issues/25"]
     },
     {
+      "id": "spec/claim-assessment",
+      "title": "按使用目的核对依据与反证",
+      "behavior": "assess 根据接收方政策和已认证的观测记录，在固定时点给出命题状态、完整依据、缺失前提及模拟撤销的影响。",
+      "acceptance": [
+        "支持或反驳必须适用于同一来源权限、对象、版本和用途。缺失前提、冲突、无效来源和循环推导不能放行。",
+        "撤销保留独立替代，丢失反证不能解除冲突，更正须明确对应同一来源和原记录。",
+        "撤回后的受影响命题与同一输入完整重算一致，未变化分支可复用已有结果。"
+      ],
+      "requires": ["spec/concept-graph"],
+      "evidence": ["https://github.com/chrono-harness/chrono-harness-spec/issues/28", "https://github.com/chrono-harness/chrono-harness-spec/issues/29"]
+    },
+    {
       "id": "spec/release-queries",
       "title": "从公开发行追溯产品的实际变更",
       "behavior": "release 按固定标签查询，versions 从具体能力反查正式版、预览及有依据的历史记录。",

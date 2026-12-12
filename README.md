@@ -11,6 +11,7 @@ chrono-spec needs main/spec-tracking
 chrono-spec impact host-release/version-policy
 chrono-spec graph ci/collect-original-reports
 chrono-spec graph spec/catalog-queries --reverse --relation requires
+chrono-spec assess --policy policy.json --records records.json --at 100 --withdraw r1
 chrono-spec check
 chrono-spec release pr v0.1.22
 chrono-spec versions pr/run-watch

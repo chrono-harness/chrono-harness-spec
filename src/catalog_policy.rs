@@ -3,6 +3,41 @@
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
+/// Neither a stale positive observation nor an unreadable objection grants trust.
+#[cfg_attr(verus_keep_ghost, verus_spec(result =>
+    ensures
+        (result == 0) == !(authority && scope),
+        (result == 1) == (authority && scope && positive && current && readable && !withdrawn),
+        (result == 2) == (authority && scope && !positive && !corrected),
+        (result == 3) == (authority && scope && ((positive && !(current && readable && !withdrawn)) || (!positive && corrected)))
+))]
+pub fn observation(
+    authority: bool,
+    scope: bool,
+    positive: bool,
+    current: bool,
+    readable: bool,
+    withdrawn: bool,
+    corrected: bool,
+) -> u8 {
+    if !authority || !scope {
+        0
+    } else if positive && current && readable && !withdrawn {
+        1
+    } else if !positive && !corrected {
+        2
+    } else {
+        3
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result =>
+    ensures result == (supported && !opposed)
+))]
+pub fn may_reuse(supported: bool, opposed: bool) -> bool {
+    supported && !opposed
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(result =>
     ensures result == (version == 2 || allow_v1 && version == 1)
 ))]
