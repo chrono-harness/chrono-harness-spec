@@ -260,6 +260,41 @@ mod tests {
     }
 
     #[test]
+    fn concepts_preserve_provenance_and_never_promote_a_reference() {
+        let mut s = Sample::new();
+        let options = |reverse| crate::concepts::Options {
+            start: Some("pr/base".into()),
+            reverse,
+            relation: vec!["requires".into()],
+            fragment: vec![],
+        };
+        let mut c = Catalogs::open(&s.dir, None, &[], &s).unwrap();
+        let hit = crate::concepts::query(&mut c, &options(true)).unwrap();
+        assert_eq!(hit["nodes"].as_array().unwrap().len(), 4);
+        assert_eq!(hit["edges"].as_array().unwrap().len(), 4);
+        assert_eq!(hit["gaps"], json!([]));
+        assert!(
+            hit["nodes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|n| n["key"] == "pr/base" && n["revision"] == SHA)
+        );
+        assert_eq!(
+            crate::concepts::query(&mut c, &options(false)).unwrap()["edges"],
+            json!([])
+        );
+        drop(c);
+        s.documents.clear();
+        let mut c = Catalogs::open(&s.dir, None, &[], &s).unwrap();
+        let mut local = options(false);
+        local.start = Some(ROOT.into());
+        let partial = crate::concepts::query(&mut c, &local).unwrap();
+        assert_ne!(partial["gaps"], json!([]));
+        assert_eq!(partial["nodes"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
     fn diamond_consumers_share_one_fixed_repository_snapshot() {
         let sample = Sample::new();
         let mut c = Catalogs::open(&sample.dir, Some(&sample.dir), &[], &sample).unwrap();
