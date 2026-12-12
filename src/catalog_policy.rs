@@ -268,3 +268,63 @@ pub fn covers_graph(ordered: usize, vertices: usize) -> bool {
 pub fn new_definition(method_ok: bool, already_defined: bool) -> bool {
     method_ok && !already_defined
 }
+
+/// Certify that any consumer admitted to the prefix follows every producer.
+/// A missing position means that the operation is blocked.
+#[cfg_attr(verus_keep_ghost, verus_spec(valid =>
+    ensures valid == (forall |i:int| 0 <= i < edges.len() ==>
+        (#[trigger] edges@[i]).0 < positions.len() && edges@[i].1 < positions.len() &&
+        (positions@[edges@[i].0 as int] < limit ==>
+            positions@[edges@[i].1 as int] < positions@[edges@[i].0 as int]))
+))]
+pub fn valid_order(edges: &[(usize, usize)], positions: &[usize], limit: usize) -> bool {
+    let mut i = 0usize;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant i <= edges.len(),
+            forall |j:int| 0<=j<i ==> (#[trigger] edges@[j]).0 < positions.len() &&
+               edges@[j].1 < positions.len() && (positions@[edges@[j].0 as int] < limit ==>
+                positions@[edges@[j].1 as int] < positions@[edges@[j].0 as int]),
+        decreases edges.len() - i
+    ))]
+    while i < edges.len() {
+        let (consumer, producer) = edges[i];
+        if consumer >= positions.len()
+            || producer >= positions.len()
+            || (positions[consumer] < limit && positions[producer] >= positions[consumer])
+        {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// A cycle witness is a nonempty closed walk through actual edge indices.
+#[cfg_attr(verus_keep_ghost, verus_spec(valid =>
+    ensures valid ==> path.len()>0 && (forall|i:int| 0<=i<path.len() ==>
+        (#[trigger] path@[i]) < edges.len() &&
+        edges@[path@[i] as int].1 == edges@[path@[if i+1==path.len(){0int}else{i+1}] as int].0)
+))]
+pub fn valid_cycle(edges: &[(usize, usize)], path: &[usize]) -> bool {
+    if path.is_empty() {
+        return false;
+    }
+    let mut i = 0usize;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant i<=path.len(),path.len()>0,
+            forall|j:int| 0<=j<i ==> (#[trigger] path@[j]) < edges.len() &&
+                edges@[path@[j] as int].1 == edges@[path@[if j+1==path.len(){0int}else{j+1}] as int].0,
+        decreases path.len()-i
+    ))]
+    while i < path.len() {
+        let next = if i + 1 == path.len() { 0 } else { i + 1 };
+        if path[i] >= edges.len()
+            || path[next] >= edges.len()
+            || edges[path[i]].1 != edges[path[next]].0
+        {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
