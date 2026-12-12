@@ -95,7 +95,21 @@ origins 的键是唯一原件 ID，值含 source、issued、expires 和 request�
 
 ## 何时停止补证
 
-在上一节的 `assess` 示例中将子命令换为 `decide`，保留政策、原件与时点，增加 `--case case.json --window window.json`。决策表的提供者负责说明为何列出的可能性完整。以下例子中两次读取可能各增加 3 秒，合计超过剩余的 5 秒时应暂停。
+使用 `chrono-spec decide --case case.json --window window.json --policy policy.json --records records.json`。宿主登记目标、比较的分辨率、硬前提、风险上限和按优先级排列的规则。例如同一交付中，两个上游都未就绪才要改排期。
+
+```json
+{
+  "goal":"finish","owner":"host","scope":"domain","workload":"pair","resolution":"one build",
+  "risk_limit":3,"risk":{"ship":2,"defer":0},"actions":{"ship":["verified"],"defer":[]},
+  "rules":[{"when":{"lateA":true,"lateB":true},"prefer":["defer"]},{"when":{},"prefer":["ship","defer"]}]
+}
+```
+
+接收方对 domain 要求 object 等于 goal、purpose 为 define-scope、sources 只有 owner。revision 为保留键序的紧凑 case JSON 的 SHA-256，须有接收方独立认证的直接支持记录。摘要固定字节，范围是否完整由负责方保证。程序取首项匹配规则。命题支持时用真，反驳时用假，未知时只展开规则引用的布尔变量。冲突、未覆盖赋值、超过 65536 种组合或没有可比预算时保持 hold。硬前提未满足或风险越界的行动不得入选。
+
+window.json 使用 `chrono-judge-cost window-v1` 的同一 workload 回执。证据成本须有来源和非零毫秒数。joint 给出相对全假基点改变行动的最小事实集合，witness 给出可区分的单项取证，opportunity 记录该次花费与预算余额。仅在所有联合情形都允许同一首选行动时 stop。按 reopen_on 中的变化重新求值。
+
+对照已有完整结果表时，使用相同命令输入显式 outcomes。下例中两次读取可能各增加 3 秒，合计超过剩余的 5 秒时应暂停。
 
 ```json
 {

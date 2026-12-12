@@ -1,4 +1,10 @@
 [
+  {"requirement":"spec/decision-window","criterion":"648c83a6f167344deb6e8976f6e448f2dff3a7f1","kind":"source","path":"src/decision.rs","owner":"spec"},
+  {"requirement":"spec/decision-window","criterion":"648c83a6f167344deb6e8976f6e448f2dff3a7f1","kind":"source","path":"src/evidence.rs","owner":"spec"},
+  {"requirement":"spec/decision-window","criterion":"648c83a6f167344deb6e8976f6e448f2dff3a7f1","kind":"test","path":"src/decision.rs","owner":"spec"},
+  {"requirement":"spec/decision-window","criterion":"648c83a6f167344deb6e8976f6e448f2dff3a7f1","kind":"proof","path":"src/catalog_policy.rs","owner":"spec"},
+  {"requirement":"spec/decision-window","criterion":"648c83a6f167344deb6e8976f6e448f2dff3a7f1","kind":"document","path":"docs/catalog.md","owner":"host"},
+  {"requirement":"spec/decision-window","criterion":"648c83a6f167344deb6e8976f6e448f2dff3a7f1","kind":"rule","rule":"cost.measure","repository":"chrono-harness/chrono-harness-instructions","sha256":"dfcb526f379033be5f670c37ac2b033d80a0cd5378ae11c0973adef75f0efe47"},
   {"requirement":"spec/claim-assessment","criterion":"1397379d7eea2bb14fd13ff28e1877ef6e8e5829","kind":"source","path":"src/evidence.rs","owner":"spec"},
   {"requirement":"spec/claim-assessment","criterion":"1397379d7eea2bb14fd13ff28e1877ef6e8e5829","kind":"source","path":"src/trace.rs","owner":"spec"},
   {"requirement":"spec/claim-assessment","criterion":"1397379d7eea2bb14fd13ff28e1877ef6e8e5829","kind":"source","path":"src/releases.rs","owner":"spec"},
