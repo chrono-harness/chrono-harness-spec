@@ -21,7 +21,7 @@ struct Provider<'a> {
     online: bool,
 }
 
-// verus-boundary 187d7dfec5a20b562ef492516e55d5da8445e72151a8eea895ef71de50259a4d Reads a pinned Git tree locally or over HTTPS and reconstructs the declared guide inputs in a temporary directory.
+// verus-boundary 28a209f7713975f41ce0ef319c3085d3c806c752fb8ab58d0e5f19c1911c5431 Reads a pinned Git tree locally or over HTTPS and reconstructs the declared guide inputs in a temporary directory.
 fn provider_graph(
     provider: &Provider<'_>,
     repo: &str,
@@ -100,7 +100,8 @@ fn provider_graph(
             docs[name] = unique_json(&fetch(name)?)?;
         }
     }
-    let enabled = list(&docs, BINDINGS)?.iter().any(|v| v["kind"] == "rule");
+    let enabled = tree.contains_key(".chrono-harness/rules.json")
+        || list(&docs, BINDINGS)?.iter().any(|v| v["kind"] == "rule");
     let mut request = json!({"repository":repo,"commit":commit,"path":FILEMAP,"bindings_path":BINDINGS,"documents":docs,"tree":tree});
     let mut matched = [true; 2];
     if enabled {
@@ -202,7 +203,7 @@ impl Host for Local<'_> {
     }
 }
 
-// verus-boundary 6856c267203d60fbdf9c2609fbafb77a93a0553036772cc4db44d648e9c8ca03 Builds the main host request from the fixed checkout and the bytes observed by the installed rule reader.
+// verus-boundary 215ce9fe3b4e55d482eac4dad269f5b885e1303b8a19a1b74cd8a3c7ad8d43bc Builds the main host request from the fixed checkout and the bytes observed by the installed rule reader.
 fn host_graph(host: &dyn Host, repo: &str, commit: &str, catalog: &Value) -> Result<Value> {
     let files = host.call("git", &["ls-tree", "-rz", commit], None)?;
     let mut tree = BTreeMap::new();
@@ -235,9 +236,10 @@ fn host_graph(host: &dyn Host, repo: &str, commit: &str, catalog: &Value) -> Res
     let mut request = json!({"repository":repo,"commit":commit,"path":FILEMAP,
          "bindings_path":BINDINGS,"documents":documents,"tree":tree});
     let mut matched = [true; 2];
-    if list(&request["documents"], BINDINGS)?
-        .iter()
-        .any(|r| r["kind"] == "rule")
+    if tree.contains_key(".chrono-harness/rules.json")
+        || list(&request["documents"], BINDINGS)?
+            .iter()
+            .any(|r| r["kind"] == "rule")
     {
         let trace = unique_json(&host.call(
             "chrono-instructions",
@@ -257,7 +259,7 @@ fn host_graph(host: &dyn Host, repo: &str, commit: &str, catalog: &Value) -> Res
     assemble(host, repo, commit, catalog, request, same_catalog, matched)
 }
 
-// verus-boundary fe0177d9c1389e11140625d02891752ede843a796ac0c32b23567e489799d47f Encodes catalog criteria and extracts the registration identity for admits_host.
+// verus-boundary dc6cc434aa46861151a5d74a73187248f5018c7899b0aff874261f8ef5d9526a Encodes catalog criteria and extracts the registration identity for admits_host.
 fn assemble(
     host: &dyn Host,
     repo: &str,
@@ -275,7 +277,7 @@ fn assemble(
         }
     }
     request["criteria"] = json!(criteria);
-    let result = unique_json(&host.call(
+    let mut result = unique_json(&host.call(
         "chrono-judge-registration",
         &["criterion-bindings-v1"],
         Some(&request),
@@ -292,7 +294,75 @@ fn assemble(
             matched[0], matched[1]
         ));
     }
+    attach_host_facts(&mut result, &request)?;
     Ok(result)
+}
+
+// verus-boundary 03a9516bb2028778f9a9982e00ffdfa0d9c15675da5d5ae85b813db7da2eb2ec Resolves registrar pointers in pinned documents and projects the instruction tool's digest-bound adoption records.
+fn attach_host_facts(result: &mut Value, request: &Value) -> Result<()> {
+    let nodes = result["nodes"]
+        .as_array_mut()
+        .ok_or("missing registered nodes")?;
+    let mut bound = BTreeMap::new();
+    for node in nodes.iter_mut() {
+        if node["kind"] == "rule" {
+            bound.insert(
+                field(node, "key")?.to_owned(),
+                field(node, "instance")?.to_owned(),
+            );
+            continue;
+        }
+        let source = field(node, "source")?;
+        let (path, pointer) = source.split_once('#').ok_or("missing FILEMAP pointer")?;
+        let row = request["documents"][path]
+            .pointer(pointer)
+            .ok_or_else(|| format!("unknown registration {source}"))?;
+        if row["path"] != node["key"] || row["owner"] != node["instance"] {
+            return Err(format!("registration mismatch at {source}"));
+        }
+        node["registration"] = row.clone();
+    }
+    let trace = &request["rules_trace"];
+    if trace.is_null() || trace["guide"]["state"] != "current" {
+        return Ok(());
+    }
+    let host = field(request, "repository")?
+        .strip_prefix(PREFIX)
+        .ok_or("invalid host")?;
+    let rev = field(request, "commit")?;
+    let selection = field(&trace["selection"], "path")?;
+    let digest = field(&trace["source"], "sha256")?;
+    let from = format!("{host}@{rev}:host:registration:{digest}:{host}");
+    let mut edges = Vec::new();
+    for rule in list(trace, "rules")? {
+        if rule["selected"] != true {
+            continue;
+        }
+        let key = field(rule, "id")?;
+        let sha = field(rule, "sha256")?;
+        if let Some(expected) = bound.get(key) {
+            if expected != sha {
+                return Err(format!("conflicting digest for {key}"));
+            }
+        } else {
+            nodes.push(json!({"kind":"rule","key":key,"stage":"registration","instance":sha,
+                "source":selection,"repository":"chrono-harness/chrono-harness-instructions",
+                "catalog":trace["source"],"selection":trace["selection"],"guide":trace["guide"],"use":"unknown"}));
+        }
+        edges.push(json!({"from":from,"relation":"adopts","source":selection,
+            "to":format!("{host}@{rev}:rule:registration:{sha}:{key}")}));
+    }
+    if !edges.is_empty() {
+        nodes.push(
+            json!({"kind":"host","key":host,"stage":"registration","instance":digest,
+            "source":selection,"guide":trace["guide"]}),
+        );
+        result["edges"]
+            .as_array_mut()
+            .ok_or("missing edges")?
+            .extend(edges);
+    }
+    Ok(())
 }
 
 #[derive(clap::Args)]
@@ -1342,7 +1412,9 @@ mod tests {
                     assert_eq!(args[0], "show");
                     let path = args[1].strip_prefix(&format!("{REV}:")).unwrap();
                     Ok(match path {
+                        BINDINGS if self.0 == "unbound" => b"[]".to_vec(),
                         BINDINGS => br#"[{"kind":"rule"}]"#.to_vec(),
+                        FILEMAP => br#"{"files":[{"path":"src/x.rs","owner":"demo","cost":"unmeasured","edges":[{"kind":"test-execution","to":"test:unit"}],"verification":{"roots":[{"path":"src/check.rs","operation":"verify.x"}]}}]}"#.to_vec(),
                         "CLAUDE.md" if self.0 == "stale" => b"obsolete".to_vec(),
                         "spec/catalog.json" => br#"{"requirements":[]}"#.to_vec(),
                         _ => b"{}".to_vec(),
@@ -1354,7 +1426,10 @@ mod tests {
                     let hash = "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a";
                     Ok(
                         json!({"selection":{"path":".chrono-harness/rules.json","sha256":hash},
-                        "guide":{"path":"CLAUDE.md","sha256":hash}})
+                        "source":{"locale":"en","url":"embedded:rules.en.json","sha256":hash},
+                        "rules":[{"id":"example.first","selected":true,"sha256":hash},
+                            {"id":"example.disabled","selected":false,"sha256":hash}],
+                        "guide":{"path":"CLAUDE.md","sha256":hash,"state":if self.0=="old" {"stale"}else{"current"}}})
                         .to_string()
                         .into_bytes(),
                     )
@@ -1374,13 +1449,48 @@ mod tests {
                         return Err("invalid binding".into());
                     }
                     let revision = if self.0 == "other" { "other" } else { REV };
-                    Ok(json!({"repository":MAIN,"commit":revision})
+                    Ok(json!({"schema":"chrono-concepts/v1","repository":MAIN,"commit":revision,
+                        "nodes":[{"kind":"source","stage":"registration","instance":"demo","key":"src/x.rs","source":".chrono-harness/FILEMAP.json#/files/0"}],"edges":[]})
                         .to_string()
                         .into_bytes())
                 }
                 _ => panic!("unexpected command"),
             }
         }
+    }
+    #[test]
+    fn selected_rules_and_declared_checks_exist_without_criterion_edges() {
+        let host =
+            |mode| host_graph(&Fixture(mode), MAIN, REV, &json!({"requirements":[]})).unwrap();
+        let facts = host("unbound");
+        let nodes = list(&facts, "nodes").unwrap();
+        assert!(
+            nodes
+                .iter()
+                .any(|n| n["key"] == "example.first" && n["use"] == "unknown")
+        );
+        assert!(!nodes.iter().any(|n| n["key"] == "example.disabled"));
+        let edges = list(&facts, "edges").unwrap();
+        assert_eq!(edges.len(), 1);
+        assert_eq!(edges[0]["relation"], "adopts");
+        assert!(edges[0]["to"].as_str().unwrap().ends_with(":example.first"));
+        let file = nodes.iter().find(|n| n["key"] == "src/x.rs").unwrap();
+        assert_eq!(file["registration"]["cost"], "unmeasured");
+        assert_eq!(file["registration"]["edges"][0]["to"], "test:unit");
+        assert_eq!(
+            file["registration"]["verification"]["roots"][0]["operation"],
+            "verify.x"
+        );
+        assert!(list(&host("old"), "edges").unwrap().is_empty());
+        let mut bad = facts.clone();
+        bad["nodes"][0]["key"] = json!("wrong.rs");
+        let request =
+            json!({"documents":{(FILEMAP):{"files":[{"path":"src/x.rs","owner":"demo"}]}}});
+        assert!(
+            attach_host_facts(&mut bad, &request)
+                .unwrap_err()
+                .contains("registration mismatch")
+        );
     }
     #[test]
     fn snapshots_require_the_same_owner_revision_catalog_and_host_bytes() {
