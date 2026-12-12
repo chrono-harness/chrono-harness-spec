@@ -745,20 +745,41 @@ impl Snapshot {
     }
 }
 
-// verus-boundary 6a002e67463a0e813346fbdb6c647abef8844e51c786ee8a9059707bcc31d319 Combines the fixed repository snapshot with optional user fragments and selects the requested graph view.
+// verus-boundary 56535fbce061a075490fa499a68d93a76ed9df447be3483e98c7ddbf8624c674 Combines the fixed repository snapshot with optional user fragments and selects the requested graph view.
 pub fn query(catalogs: &mut Catalogs<'_>, opts: &Options) -> Result<Value> {
     for r in &opts.relation {
         if !LINKS.contains(&r.as_str()) {
             return Err(format!("unknown relation {r}"));
         }
     }
-    let mut snapshot = registered(catalogs)?;
+    let mut snapshot = registered(catalogs, registration_owner(opts))?;
     fragments(&mut snapshot, &opts.fragment)?;
     snapshot.select(opts)
 }
 
-// verus-boundary 07d85765cec8e4c5812f7d4a575943cc6fc6679f30bb530ba85949a81dc42646 Reads pinned source manifests and the registered resolver response, validating owner-qualified JSON endpoints.
-fn registered(catalogs: &mut Catalogs<'_>) -> Result<Snapshot> {
+// verus-boundary 9c0d5cdfc0ba87cba188df8a69ebba0afe2b2c8e8f92bcd8b212e3787ac0831d Parses explicit host selectors while preserving the full scope of cross-host fragments and product requirements.
+fn registration_owner(opts: &Options) -> Option<&str> {
+    if !opts.fragment.is_empty() {
+        return None;
+    }
+    let start = opts.start.as_deref()?;
+    // The only cross-product arcs are requirement prerequisites. In reverse
+    // they cannot re-enter another host's criteria, since acceptance points out.
+    if let Some((owner, key)) = start.split_once("::") {
+        if !key.starts_with(&format!("{owner}/")) {
+            return Some(owner);
+        }
+    }
+    let (requirement, tail) = start.split_once('@')?;
+    let (revision, digest) = tail.split_once(":criterion:")?;
+    if !valid_oid(revision) || !valid_oid(digest) {
+        return None;
+    }
+    Some(requirement.split_once('/')?.0)
+}
+
+// verus-boundary acae928ecd9d921e71c899e144443ac3b3d2f699da18fec7e3de40d881479d25 Reads pinned source manifests and the registered resolver response, validating owner-qualified JSON endpoints.
+fn registered(catalogs: &mut Catalogs<'_>, owner: Option<&str>) -> Result<Snapshot> {
     let mut snapshot = Snapshot::default();
     let root = catalogs
         .folder
@@ -767,7 +788,8 @@ fn registered(catalogs: &mut Catalogs<'_>) -> Result<Snapshot> {
         .to_owned();
     for repo in catalogs.repositories() {
         let revision = catalogs.pins.get(&repo).cloned();
-        let locale = catalogs.hosts.get(&repo).cloned();
+        let selected = owner.is_none_or(|id| repo.strip_prefix(PREFIX) == Some(id));
+        let locale = catalogs.hosts.get(&repo).filter(|_| selected).cloned();
         let checkout = catalogs.checkout(&repo);
         let local = Local(&root);
         let mut host_commit = None;
@@ -792,7 +814,9 @@ fn registered(catalogs: &mut Catalogs<'_>) -> Result<Snapshot> {
         }
         match catalogs.load(&repo) {
             Ok(doc) => {
-                let host_result = if let Some(locale) = locale {
+                let host_result = if !selected {
+                    None
+                } else if let Some(locale) = locale {
                     let provider = Provider {
                         local: Local(checkout.as_deref().unwrap_or(&root)),
                         locale: &locale,
@@ -811,6 +835,7 @@ fn registered(catalogs: &mut Catalogs<'_>) -> Result<Snapshot> {
                 };
                 let identity = match &host_result {
                     Some(Ok(_)) if repo == MAIN => host_commit.unwrap(),
+                    None if repo == MAIN && host_commit.is_some() => host_commit.unwrap(),
                     _ => revision.unwrap_or_else(|| label(doc)),
                 };
                 snapshot.catalog(&repo, &identity, doc)?;
@@ -861,9 +886,9 @@ fn registered(catalogs: &mut Catalogs<'_>) -> Result<Snapshot> {
     Ok(snapshot)
 }
 
-// verus-boundary aaf4858d64b0c6651bcea9cc3e573e2d0df6b3236ac2bab0bae1b3aa811382bc Projects incoming graph paths and diagnostics for contracts supplied by the fixed hosts.
+// verus-boundary 9b4b4ab66fe8e921924ff8fb44963eeb9997fdb6791db6966d317c8f6218ca39 Projects incoming graph paths and diagnostics for contracts supplied by the fixed hosts.
 pub(crate) fn trace_catalog(catalogs: &mut Catalogs<'_>, requested: Option<&str>) -> Result<Value> {
-    let mut snapshot = registered(catalogs)?;
+    let mut snapshot = registered(catalogs, None)?;
     if let Some(id) = requested {
         if snapshot
             .nodes
@@ -1458,6 +1483,35 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn scope_retains_global_selectors_requirements_and_external_arcs() {
+        let mut opts = Options {
+            start: None,
+            reverse: false,
+            relation: vec![],
+            fragment: vec![],
+        };
+        assert_eq!(registration_owner(&opts), None);
+        for global in [
+            "goal.deliverable",
+            "sample/path",
+            "sample::sample/requirement",
+        ] {
+            opts.start = Some(global.into());
+            assert_eq!(registration_owner(&opts), None);
+        }
+        for scoped in [
+            "sample::src/a.rs".into(),
+            "sample::rule.name".into(),
+            format!("sample/id@{REV}:criterion:{REV}"),
+        ] {
+            opts.start = Some(scoped);
+            assert_eq!(registration_owner(&opts), Some("sample"));
+        }
+        opts.fragment.push("extra.json".into());
+        assert_eq!(registration_owner(&opts), None);
+    }
+
     #[test]
     fn selected_rules_and_declared_checks_exist_without_criterion_edges() {
         let host =
