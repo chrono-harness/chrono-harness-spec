@@ -529,6 +529,12 @@
       "owner": "spec",
       "kind": "cargo-build-output",
       "tracked": false
+    },
+    {
+      "path": ".chrono-harness/state/spec/cargo/",
+      "owner": "spec-tests",
+      "kind": "cargo-build-output",
+      "tracked": false
     }
   ]
 }

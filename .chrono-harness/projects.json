@@ -123,6 +123,20 @@
             ".chrono-harness/config.json",
             "spec"
           ]
+        },
+        "clean": {
+          "operation": "clean.spec-cargo",
+          "tool": "rustup",
+          "argv": [
+            "run",
+            "1.100.1",
+            "cargo",
+            "clean",
+            "--manifest-path",
+            "Cargo.toml",
+            "--target-dir",
+            ".chrono-harness/state/spec/cargo"
+          ]
         }
       }
     }
