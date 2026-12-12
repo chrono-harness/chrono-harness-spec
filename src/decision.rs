@@ -18,16 +18,148 @@ pub struct Options {
     evidence: evidence::Options,
 }
 
-// verus-boundary 758ac8850dd062c2a3d6123bcdfe477e2c13c51d1e5fcb5863c974f7976ab000 Passes the receiver's fixed catalog context and declared observation inputs to the decision engine.
+// verus-boundary 328b8dfa4184c6b3a1bca5625c42ed75f51e5a74d86d8fdee856d6aca913948d Loads the receiver assessment, selected decision input and external measurement window.
 pub fn query(catalogs: &mut crate::catalog::Catalogs<'_>, opts: &Options) -> Result<Value> {
     let assessment = evidence::query(catalogs, &opts.evidence)?;
-    let mut answer = decide(
-        &file(&opts.case)?,
-        &file(&opts.window)?,
-        &assessment["claims"],
-    )?;
+    let case = file(&opts.case)?;
+    let window = file(&opts.window)?;
+    let mut answer = if case.get("rules").is_some() {
+        joint(&case, &window, &assessment)?
+    } else {
+        decide(&case, &window, &assessment["claims"])?
+    };
     answer["assessment"] = assessment;
     Ok(answer)
+}
+
+// verus-boundary 6ce75fd8d14b539662ef9221f8c67cef27667c9d88ed737f584a9f4be64b062c Projects authenticated host rule predicates and cost evidence to a finite table consumed by decide.
+fn joint(case: &Value, window: &Value, assessment: &Value) -> Result<Value> {
+    let goal = name(case, "goal")?;
+    let owner = name(case, "owner")?;
+    let scope = name(case, "scope")?;
+    let workload = name(case, "workload")?;
+    let resolution = name(case, "resolution")?;
+    let claims = &assessment["claims"];
+    let grant = &assessment["scope"][scope];
+    let digest = crate::trace::sha(case.to_string().as_bytes());
+    let hold = |reason: &str| json!({"decision":"hold","reason":reason,"goal":goal,"policy":case,"window":window,"scope_sha256":digest,"reopen_on":["scope","evidence","window","preferences"]});
+    if grant["purpose"] != "define-scope"
+        || grant["object"] != goal
+        || grant["revision"] != digest
+        || grant["sources"] != json!([owner])
+        || claims[scope]["reusable"] != true
+        || claims[scope]["receipts"]["support"]
+            .as_array()
+            .is_none_or(Vec::is_empty)
+    {
+        return Ok(hold(
+            "missing receiver authority for this goal and rule digest",
+        ));
+    }
+    let budget = window["remaining_ms"].as_u64().unwrap_or(0);
+    if window["status"] != "comparable" || window["workload"] != workload || budget == 0 {
+        return Ok(hold("incomparable or exhausted budget"));
+    }
+    let limit = case["risk_limit"].as_u64().ok_or("missing risk limit")?;
+    let mut actions = json!({});
+    let mut risk_blocked = vec![];
+    for (action, requirements) in case["actions"].as_object().ok_or("expected actions")? {
+        strings(requirements)?;
+        if case["risk"][action].as_u64().is_some_and(|v| v <= limit) {
+            actions[action] = requirements.clone();
+        } else {
+            risk_blocked.push(action)
+        }
+    }
+    let rules = case["rules"].as_array().ok_or("expected rules")?;
+    let mut axes = BTreeSet::new();
+    let mut fixed = BTreeMap::new();
+    for rule in rules {
+        for action in strings(&rule["prefer"])? {
+            if case["actions"].get(action).is_none() {
+                return Err(format!("unknown action {action}"));
+            }
+        }
+        for (key, value) in rule["when"].as_object().ok_or("expected conjunction")? {
+            if !value.is_boolean() || key.is_empty() {
+                return Err("invalid Boolean predicate".into());
+            }
+            match claims[key]["status"].as_str() {
+                Some("supported") if claims[key]["reusable"] == true => {
+                    fixed.insert(key, true);
+                }
+                Some("refuted") => {
+                    fixed.insert(key, false);
+                }
+                Some("unknown") => {
+                    axes.insert(key);
+                }
+                _ => return Ok(hold(&format!("missing or conflicting premise {key}"))),
+            }
+        }
+    }
+    let axes: Vec<_> = axes.into_iter().collect();
+    let Some(count) = 1usize
+        .checked_shl(axes.len() as u32)
+        .filter(|v| *v <= 65536)
+    else {
+        return Ok(hold("joint domain exceeds supported size"));
+    };
+    let mut domains = json!({});
+    let mut costs = json!({});
+    for key in &axes {
+        domains[*key] = json!(["false", "true"]);
+        let sample = &window["evidence"][*key];
+        if sample["cost_ms"].as_u64().is_some_and(|c| c > 0)
+            && sample["sources"].as_array().is_some_and(|s| {
+                !s.is_empty()
+                    && s.iter()
+                        .all(|id| id.as_str().is_some_and(|s| !s.is_empty()))
+            })
+        {
+            costs[*key] = sample["cost_ms"].clone();
+        }
+    }
+    let mut outcomes = Vec::new();
+    for mask in 0..count {
+        let mut facts = json!({});
+        for (i, k) in axes.iter().enumerate() {
+            facts[*k] = json!((mask & (1 << i) != 0).to_string());
+        }
+        let Some(rule) = rules.iter().find(|r| {
+            r["when"].as_object().unwrap().iter().all(|(k, v)| {
+                let actual = fixed.get(k).copied().unwrap_or_else(|| facts[k] == "true");
+                v == actual
+            })
+        }) else {
+            return Ok(hold("uncovered joint assignment"));
+        };
+        let prefer: Vec<_> = strings(&rule["prefer"])?
+            .into_iter()
+            .filter(|a| actions.get(a).is_some())
+            .collect();
+        outcomes.push(json!({"facts":facts,"prefer":prefer}));
+    }
+    let table = json!({"goal":goal,"owner":owner,"workload":workload,"closed":true,"domains":domains,"actions":actions,"outcomes":outcomes,"cost_ms":costs});
+    let mut result = decide(&table, window, claims)?;
+    result["policy"] = case.clone();
+    result["scope_sha256"] = json!(digest);
+    result["risk_blocked"] = json!(risk_blocked);
+    result["resolution"] = json!(resolution);
+    result["axes"] = json!(axes);
+    result["fixed"] = json!(fixed);
+    let discarded: Vec<_> = case["actions"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .filter(|k| result["action"] != k.as_str())
+        .collect();
+    result["alternatives"] = json!(discarded);
+    if result["decision"] == "acquire" {
+        let cost = result["witness"]["cost_ms"].as_u64().unwrap();
+        result["opportunity"] = json!({"cost_ms":cost,"remaining_after_ms":budget-cost});
+    }
+    Ok(result)
 }
 
 // verus-boundary 4dcb58c14cc71adb4141ba663c0d5d6ff460769023b8b7cd45a2a993d4edd65f Parses an explicit domain or preference order, rejecting duplicates rather than changing their weight.
@@ -47,7 +179,7 @@ fn strings(v: &Value) -> Result<Vec<&str>> {
     Ok(ordered)
 }
 
-// verus-boundary 33ff8051150d133f756d3f6e6a87704eb18c06753ef286a037f82e3808755323 Decodes each table row and reports a single-variable witness. The stop predicate is checked by can_stop.
+// verus-boundary 453252512c64f70626ffc0d43628115c303cfe4a848ff9de02c3ca85d73630d2 Decodes joint outcomes and renders decision and witnesses. Stop requires the production can_stop predicate.
 fn decide(case: &Value, window: &Value, claims: &Value) -> Result<Value> {
     let goal = name(case, "goal")?;
     let owner = name(case, "owner")?;
@@ -117,6 +249,21 @@ fn decide(case: &Value, window: &Value, claims: &Value) -> Result<Value> {
         return Ok(output);
     }
     output["common"] = json!(intersection);
+    if let Some((first, action)) = rows.first_key_value() {
+        if let Some((other, second)) = rows
+            .iter()
+            .filter(|(_, a)| *a != action)
+            .min_by_key(|(tuple, _)| tuple.iter().zip(first).filter(|(a, b)| a != b).count())
+        {
+            let changed: Vec<_> = axes
+                .keys()
+                .zip(first.iter().zip(other))
+                .filter_map(|(k, (a, b))| (a != b).then_some(k))
+                .collect();
+            output["joint"] =
+                json!({"facts":changed,"from":first,"to":other,"choices":[action,second]});
+        }
+    }
     if can_stop(covered, &choices) {
         output["decision"] = json!("stop");
         output["action"] = json!(rows.values().next().unwrap());
@@ -159,6 +306,69 @@ fn decide(case: &Value, window: &Value, claims: &Value) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn policy(case: &Value) -> Value {
+        json!({"scope":{"domain":{"object":"finish","revision":crate::trace::sha(case.to_string().as_bytes()),"purpose":"define-scope","sources":["host"]}},
+        "claims":{"domain":{"reusable":true,"receipts":{"support":["scope-file"]}},"verified":{"reusable":true},"a":{"status":"unknown"},"b":{"status":"unknown"}}})
+    }
+
+    #[test]
+    fn compare_generated_decisions_with_all_two_fact_truth_tables() {
+        let window = json!({"status":"comparable","workload":"pair","remaining_ms":2,"evidence":{"a":{"cost_ms":2,"sources":["pa"]},"b":{"cost_ms":1,"sources":["pb"]}}});
+        for mask in 0u32..16 {
+            let mut rules = vec![];
+            for k in 0..4 {
+                if mask & (1 << k) != 0 {
+                    rules.push(json!({"when":{"a":k&1!=0,"b":k&2!=0},"prefer":["defer"]}));
+                }
+            }
+            rules.push(json!({"when":{},"prefer":["ship"]}));
+            let case = json!({"goal":"finish","owner":"host","workload":"pair","scope":"domain","risk_limit":1,"resolution":"one build",
+                "actions":{"ship":["verified"],"defer":[]},"risk":{"ship":1,"defer":0},"rules":rules});
+            let v = joint(&case, &window, &policy(&case)).unwrap();
+            if mask == 0 || mask == 15 {
+                assert_eq!(v["decision"], "stop");
+                assert_eq!(v["action"], if mask == 0 { "ship" } else { "defer" });
+            } else {
+                assert_eq!(v["decision"], "acquire");
+                assert_eq!(
+                    v["witness"]["fact"],
+                    if mask & 3 == mask >> 2 { "a" } else { "b" }
+                );
+            }
+            let mut missing = policy(&case);
+            missing["claims"]["verified"]["reusable"] = json!(false);
+            assert_ne!(joint(&case, &window, &missing).unwrap()["action"], "ship");
+        }
+    }
+    #[test]
+    fn joint_effect_needs_a_witness_and_an_affordable_observation() {
+        let mut case = json!({"goal":"finish","owner":"host","workload":"pair","scope":"domain","risk_limit":3,"resolution":"one build",
+         "actions":{"ship":["verified"],"defer":[]},"risk":{"ship":2,"defer":0},
+         "rules":[{"when":{"a":true,"b":true},"prefer":["defer"]},{"when":{},"prefer":["ship","defer"]}]});
+        let mut window = json!({"status":"comparable","workload":"pair","remaining_ms":3,"evidence":{"a":{"cost_ms":4,"sources":["first"]},"b":{"cost_ms":2,"sources":["second"]}}});
+        let result = joint(&case, &window, &policy(&case)).unwrap();
+        assert_eq!(result["decision"], "acquire");
+        assert_eq!(result["expected"], 4);
+        assert_eq!(result["witness"]["fact"], "b");
+        assert_eq!(result["joint"]["facts"], json!(["a", "b"]));
+        window["remaining_ms"] = json!(0);
+        assert_eq!(
+            joint(&case, &window, &policy(&case)).unwrap()["decision"],
+            "hold"
+        );
+        window["remaining_ms"] = json!(3);
+        let old = policy(&case);
+        case["risk_limit"] = json!(1);
+        assert_eq!(joint(&case, &window, &old).unwrap()["decision"], "hold");
+        let current = joint(&case, &window, &policy(&case)).unwrap();
+        assert_eq!(current["action"], "defer");
+        assert_eq!(current["decision"], "stop");
+        case["rules"].as_array_mut().unwrap().pop();
+        assert_eq!(
+            joint(&case, &window, &policy(&case)).unwrap()["decision"],
+            "hold"
+        );
+    }
     fn sample(mask: usize) -> Value {
         let mut rows = vec![];
         for x in 0..4 {
