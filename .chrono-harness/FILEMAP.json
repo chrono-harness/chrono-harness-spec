@@ -189,6 +189,20 @@
       "edges": []
     },
     {
+      "path": ".chrono-harness/installer/mise.toml",
+      "owner": "host",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": []
+    },
+    {
+      "path": ".chrono-harness/installer/request.json",
+      "owner": "host",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": []
+    },
+    {
       "path": ".chrono-harness/judges-linux-x86_64.json",
       "owner": "host",
       "surface": "judge-policy",

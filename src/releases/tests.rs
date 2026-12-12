@@ -63,7 +63,10 @@ fn graphql(values: Value) -> Value {
 
 fn oid(raw: &str) -> String {
     let bytes = format!("blob {}\0{}", raw.len(), raw);
-    format!("{:x}", Sha1::digest(bytes.as_bytes()))
+    Sha1::digest(bytes.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 #[test]
