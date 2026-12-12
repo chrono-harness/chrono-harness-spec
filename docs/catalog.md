@@ -22,6 +22,8 @@ mise exec -- chrono-spec versions pr/run-watch
 
 外部宿主在 `sources.json` 的可选 `hosts` 对象里登记仓库全名和实际采用的规则语言（`en` 或 `zh-CN`）。仓库必须已在 `repositories` 中固定。在线读取用 gh 获取固定树，以 HTTPS 读取所需原件。离线读取用 `--checkouts` 指定的 Git 对象。在临时目录中只重建规则输入、指南和已确认的别名。重复短名优先使用入口仓，指定其他仓时用 `graph diagnostics::README.md`。同一范围内有多个匹配项时给出候选。
 
+当前指南与生效选择一致时，宿主通过 `adopts` 指向所选规则。没有相应条件的规则也可按 `产品::规则名` 反查宿主。该边只证明指南采用，不能推出 agent 已经照做。已绑定的文件节点通过 `registration` 返回固定 FILEMAP 原行，包含负责方、成本、直接测试边和已登记的证明根。成本为 unmeasured 时仍未知，实际执行以操作回执为准。
+
 使用 `--fragment FILE` 添加一份声明，可重复指定。文件顶层为 `schema` 等于 `chrono-concepts/v1`、仓库全名 `repository`、完整提交 `commit`、数组 `nodes` 与 `edges`。每个节点有 `kind`、`stage`、`instance`、`key` 和 `source`，按 `产品@提交:类型:阶段:实例:键` 引用。阶段和实例中不能有冒号。类型可选 intent、document、source、rule、test、proof、input、operation、artifact、claim、decision、release 或 host。
 
 边用 `from`、`to` 指向完整的固定身份，至少一端是本片段所属仓库和提交的扩展节点。`source` 写原件定位，`relation` 表达 references、implements、checks、produces、consumes、waits、supports、refutes、supersedes、adopts 或 decides。条款的 requires 和 acceptance 由目录提供。只有 requires 前置可沿同类边查询传递依赖。片段来自调用方，不能据此授予权限或启动操作。
