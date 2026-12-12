@@ -846,7 +846,7 @@ pub fn plan(paths: &[PathBuf]) -> Result<Value> {
     snapshot.plan()
 }
 
-// verus-boundary 2a27cc9e75208007e220c191b83f0cd7e8223f0698ca785fed38afa923d53b19 Decodes the selected native report or explicit Git endpoint pair.
+// verus-boundary 4f483437163554d6a98cc54b539375e485b6dce65a03a1f8f2a2bd06b2497d8b Selects the request endpoints of a standalone check or the top-level endpoints of a collection.
 pub fn host_plan(
     base: Option<&str>,
     candidate: Option<&str>,
@@ -861,13 +861,20 @@ pub fn host_plan(
         .transpose()?;
     let (base, candidate) = match (base, candidate, &report) {
         (Some(a), Some(b), None) => (a, b),
-        (None, None, Some(r)) => (field(r, "base")?, field(r, "candidate")?),
+        (None, None, Some(r)) => {
+            let owner = if r["schema"] == "chrono-check-report/v1" {
+                &r["request"]
+            } else {
+                r
+            };
+            (field(owner, "base")?, field(owner, "candidate")?)
+        }
         _ => return Err("expected a report or both commits".into()),
     };
     inspect_plan(&Local(Path::new(".")), base, candidate, report.as_ref())
 }
 
-// verus-boundary 9ea71254a472e370607fe352b8a6b3cb1d27089c926851c61d997267d04ece1c Projects FILEMAP witnesses, operation names and process receipts into the actual positions consumed by valid_order.
+// verus-boundary 503f5f52d99102c04cb5c97a45e39407e22837c69aa60be052e22d419f368399 Reads both native schemas, verifies request and configuration bindings and maps actual receipt positions to valid_order.
 fn inspect_plan(
     host: &dyn Host,
     base: &str,
@@ -901,22 +908,58 @@ fn inspect_plan(
     if blocked {
         return Ok(answer);
     }
-    let routes: Vec<_> = list(report, "judges")?
-        .iter()
-        .filter(|j| j["id"] == "routes")
-        .collect();
-    let [routes] = routes.as_slice() else {
-        return Err("expected one routes result".into());
+    let native = report["schema"] == "chrono-check-report/v1";
+    let request = &report["request"];
+    let response = &report["response"];
+    let evidence = &response["evidence"];
+    let plan = if native {
+        let run = field(request, "request_id")?;
+        let binding = &evidence["plan"]["binding"];
+        if response["request_id"] != run
+            || binding["run"] != run
+            || request["base"] != base
+            || request["candidate"] != candidate
+            || evidence["base"] != base
+            || evidence["candidate"] != candidate
+            || binding["config"] != field(request, "config_sha256")?
+        {
+            return Err("standalone request, response or plan binding mismatch".into());
+        }
+        let path = field(request, "config_path")?;
+        if !path.starts_with(".chrono-harness/")
+            || path.split('/').any(|v| matches!(v, "" | "." | ".."))
+        {
+            return Err("invalid standalone config path".into());
+        }
+        let bytes = host.call("git", &["show", &format!("{candidate}:{path}")], None)?;
+        if crate::trace::sha(&bytes) != request["config_sha256"] {
+            return Err("standalone config digest mismatch".into());
+        }
+        &evidence["plan"]
+    } else {
+        let routes: Vec<_> = list(report, "judges")?
+            .iter()
+            .filter(|j| j["id"] == "routes")
+            .collect();
+        let [routes] = routes.as_slice() else {
+            return Err("expected one routes result".into());
+        };
+        &routes["response"]["outputs"]["execution_plan"]
     };
-    let plan = &routes["response"]["outputs"]["execution_plan"];
+    let tests = if native { evidence } else { &report["tests"] };
+    let facts = if native {
+        &evidence["git_facts"]
+    } else {
+        &report["git_facts"]
+    };
     let identity = field(plan, "identity")?;
     if plan["binding"]["base"] != base
         || plan["binding"]["candidate"] != candidate
-        || report["tests"]["plan"] != identity
+        || (!native && tests["plan"] != identity)
     {
         return Err("report plan identity differs from its endpoints".into());
     }
-    let config = field(&report["git_facts"], "config_path")?;
+    let config = field(facts, "config_path")?;
     if !config.starts_with(".chrono-harness/")
         || config
             .split('/')
@@ -929,7 +972,7 @@ fn inspect_plan(
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect();
-    if report["git_facts"]["config_sha256"] != digest {
+    if facts["config_sha256"] != digest {
         return Err("candidate config digest mismatch".into());
     }
     let catalog = unique_json(&host.call(
@@ -949,7 +992,7 @@ fn inspect_plan(
     let order = snapshot.plan()?;
     let mut errors = Vec::new();
     let mut actual = BTreeMap::new();
-    for (index, row) in list(&report["tests"], "executed")?.iter().enumerate() {
+    for (index, row) in list(tests, "executed")?.iter().enumerate() {
         let name = field(row, "operation")?;
         if row["receipt"]["plan"] != identity
             || row["receipt"]["operation"] != name
@@ -993,15 +1036,36 @@ fn inspect_plan(
             ))
         }
     }
-    if impact["tests"] != report["tests"]["selected"]
-        || impact["retired_tests"] != report["impact"]["retired_tests"]
-        || impact["delta"] != report["impact"]["delta"]
-    {
+    let same_delta = if native {
+        let paths = list(impact, "delta")?
+            .iter()
+            .map(|v| field(v, "path"))
+            .collect::<Result<Vec<_>>>()?;
+        let removed = evidence["removed"]
+            .as_object()
+            .ok_or("missing removal evidence")?;
+        answer["comparison_scope"] =
+            json!("native changed paths, selected tests and execution receipts");
+        let retired = list(impact, "retired_tests")?;
+        evidence["changed_paths"] == json!(paths)
+            && retired.len() == removed.len()
+            && retired
+                .iter()
+                .all(|item| item.as_str().is_some_and(|name| removed.contains_key(name)))
+    } else {
+        impact["retired_tests"] == report["impact"]["retired_tests"]
+            && impact["delta"] == report["impact"]["delta"]
+    };
+    if impact["tests"] != tests["selected"] || !same_delta {
         errors.push("selection or delta differs from execution".to_owned());
     }
     answer["operations"] = order;
     answer["plan_identity"] = json!(identity);
-    answer["execution_status"] = report["status"].clone();
+    answer["execution_status"] = if native {
+        json!(field(response, "status")?)
+    } else {
+        report["status"].clone()
+    };
     answer["status"] = json!(
         if errors.is_empty() && answer["operations"]["status"] == "ready" {
             "matched"
@@ -1042,6 +1106,36 @@ mod tests {
                 _ => panic!("unexpected tool {tool}"),
             };
             Ok(value.to_string().into_bytes())
+        }
+    }
+    #[test]
+    fn standalone_check_uses_bound_request_plan_and_observed_operations() {
+        let digest = crate::trace::sha(b"{}");
+        let run = |op: &str| json!({"operation":op,"receipt":{"operation":op,"plan":"plan"}});
+        let request = json!({"request_id":"one","base":REV,"candidate":REV,"config_path":".chrono-harness/ci/check.json","config_sha256":digest});
+        let evidence = json!({"base":REV,"candidate":REV,"git_facts":{"config_path":".chrono-harness/config.json","config_sha256":digest},
+            "selected":["test:t"],"removed":{},"changed_paths":[],"executed":[run("read"),run("write")],
+            "plan":{"identity":"plan","binding":{"base":REV,"candidate":REV,"config":digest,"run":"one"}}});
+        let report = json!({"schema":"chrono-check-report/v1","request":request,"response":{"request_id":"one","evidence":evidence,"status":"failed"}});
+        let check = |r: &Value| inspect_plan(&PlanHost, REV, REV, Some(r));
+        let answer = check(&report).unwrap();
+        assert_eq!(answer["status"], "matched");
+        assert_eq!(answer["execution_status"], "failed");
+        for pointer in [
+            "/response/request_id",
+            "/request/base",
+            "/response/evidence/plan/binding/run",
+            "/response/evidence/plan/binding/config",
+            "/response/evidence/executed/0/receipt/plan",
+        ] {
+            let mut wrong = report.clone();
+            *wrong.pointer_mut(pointer).unwrap() = json!("wrong");
+            assert!(check(&wrong).is_err(), "{pointer}");
+        }
+        for ops in [json!([run("read")]), json!([run("write"), run("read")])] {
+            let mut wrong = report.clone();
+            wrong["response"]["evidence"]["executed"] = ops;
+            assert_eq!(check(&wrong).unwrap()["status"], "blocked");
         }
     }
     #[test]

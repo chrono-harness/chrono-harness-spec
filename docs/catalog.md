@@ -40,6 +40,8 @@ mise exec -- chrono-spec versions pr/run-watch
 
 ## 哪些操作现在可以执行
 
+独立检查生成的 chrono-check-report/v1 可以直接交给 `plan --report`。查询器从 request 核对请求、提交和配置，从 response.evidence 核对原计划、工具、变更路径、选测、退役项和实际执行顺序。汇总格式另有完整的 Git 变更记录。matched 仅表示这些记录一致，运行是否通过请看 execution_status。
+
 在变更所在仓运行 `chrono-spec plan --base BASE --candidate HEAD`，两个参数均为完整提交 ID。从 `selection.witnesses.impact` 查看选测、受影响的使用方和前驱。运行后用 `chrono-spec plan --report FILE` 读取原始检查报告。查询从固定候选取平台配置与产品目录，调用 FILEMAP 和 routes 判官，核对选中的测试、退役义务、计划与实收操作顺序。matched 仅表示这些内容相符。实际结果仍见 execution_status。blocked 退出 1，输入错误退出 2。
 
 `chrono-spec plan --fragment plan.json` 可重复传入完整的操作片段。计划生产者负责列齐操作和未就绪产物，并在 `waits` 的 source 写明产物与原件位置。两个端点都必须是固定的 operation，由消费者指向生产者。计划查询不裁剪阶段。已具备的工具用 consumes 连接，文档互引和反查均不参与排序。
