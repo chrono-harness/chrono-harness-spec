@@ -12,6 +12,7 @@ mod evidence;
 mod graph;
 mod release_policy;
 mod releases;
+mod trace;
 
 #[derive(Parser)]
 #[command(version, about = "Query the fixed Chrono Harness product catalogs")]
@@ -42,6 +43,8 @@ enum Command {
     Impact { id: String },
     /// Trace typed relationships in a fixed snapshot and explicit host fragments.
     Graph(concepts::Options),
+    /// Compare a unit report with its collected copy and locate the original operations.
+    Trace(trace::Options),
     /// Order executable operations and explain blocked branches.
     Plan {
         #[arg(long, required = true)]
@@ -110,7 +113,7 @@ fn show_text(result: &Value) -> String {
     text
 }
 
-// verus-boundary 93b8377a5c68fa44e1a449f325a11f51daa0a6af6ee568823b784d971895cbc9 Dispatches parsed CLI arguments to graph and release queries and encodes their typed results.
+// verus-boundary e881e313b12287dc64753be25cede19642c0124fa5995b251f0bd752ce7a0120 Dispatches parsed CLI arguments to graph and release queries and encodes their typed results.
 fn execute(cli: Cli) -> Result<(String, ExitCode), String> {
     if let Command::Plan { fragment } = &cli.command {
         let plan = concepts::plan(fragment)?;
@@ -151,6 +154,7 @@ fn execute(cli: Cli) -> Result<(String, ExitCode), String> {
         Command::Needs { id } => graph::query(&mut catalogs, "needs", Some(&id))?,
         Command::Impact { id } => graph::query(&mut catalogs, "impact", Some(&id))?,
         Command::Graph(options) => concepts::query(&mut catalogs, &options)?,
+        Command::Trace(options) => trace::query(&mut catalogs, &options)?,
         Command::Plan { .. } => unreachable!(),
         Command::Assess(options) => evidence::query(&options)?,
         Command::Decide(options) => decision::query(&options)?,

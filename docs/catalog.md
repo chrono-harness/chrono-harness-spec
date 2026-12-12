@@ -28,6 +28,18 @@ mise exec -- chrono-spec versions pr/run-watch
 
 退出 0 时返回全部操作顺序。退出 1 时只可继续 order 内的操作。blocked 为每个受阻操作指向一个尚未满足的前提，沿链可达 cycles 中逐边闭合的见证。waits 保留全部等待边。比如两个构建各等对方的接口时，把接口抽到一个无前置的库，再让双方分别等它，二者便可独立构建。输入缺项或端点类型不符退出 2。声明范围的完整性由计划生产者保证。
 
+## 从条件查到报告和操作
+
+先用 `graph ci/collect-original-reports --relation acceptance` 找到“下载的单元报告与生产者发布的原报告字节一致。”的完整条件 ID。使用者从已核对仓库、运行和归档摘要的两个独立归档提供输入。不要在解压目录同时修改文件。
+
+```sh
+chrono-spec trace --criterion "$ID" --repository "$REPO" --candidate "$SHA" --run "$RUN" --collection-attempt "$ATTEMPT" --unit "$UNIT" --collection "$COLLECTION" --original "$UNIT_DIR/check.json"
+```
+
+工具读取收集目录根部的 gather.json、manifest.json、check.json 和清单指定副本。按生产尝试与单元查找原件，核对清单摘要和报告字节，再返回操作、进程退出状态、输入身份及条款的反向使用方。加 `--input` 指定 effective_inputs.identity 可从同一输入反查。条款 ID 不匹配退出 2。查询输出 JSON 时退出 0，须读 trace.state。equal 仅表示所问报告字节一致，conflict 保留摘要和首处差异，unverified 表示错绑或缺证并返回原因。旧回执没有 latest_job_attempt 时 reused 未知。不能据此认定每个输入都影响每项操作，逐项归因还需具体操作的输入回执。
+
+从汇总包的受信身份传入 ATTEMPT。from_earlier_attempt 表示该包使用了较早的报告。reused 只比较原生产尝试与已记录的最新作业尝试。
+
 ## 判断一项结论能否复用
 
 接收方用独立维护的政策文件限定目标。下面的 `policy.json` 要求读者按指定版本的报告决定是否复用。生产者名称只代表接收方已经确认的来源身份。
