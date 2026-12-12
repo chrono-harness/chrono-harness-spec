@@ -7,6 +7,7 @@ use serde_json::Value;
 mod catalog;
 mod catalog_policy;
 mod concepts;
+mod evidence;
 mod graph;
 mod release_policy;
 mod releases;
@@ -40,6 +41,8 @@ enum Command {
     Impact { id: String },
     /// Trace typed relationships in a fixed snapshot and explicit host fragments.
     Graph(concepts::Options),
+    /// Evaluate a fixed receiver policy against separately acquired observations.
+    Assess(evidence::Options),
     /// Validate the fixed graph, optionally substituting proposed catalogs.
     Check(CheckArgs),
     /// Report deliveries at a published product tag.
@@ -99,7 +102,7 @@ fn show_text(result: &Value) -> String {
     text
 }
 
-// verus-boundary b68936fb865240914af31beaa9af1345aa3b3a3f7cde84620ea07c280130611e Dispatches parsed CLI arguments to graph and release queries and encodes their typed results.
+// verus-boundary d378708b227dd003e1310af25a416cc34fd21167a35817f17299f814f9eb1d8d Dispatches parsed CLI arguments to graph and release queries and encodes their typed results.
 fn execute(cli: Cli) -> Result<String, String> {
     let candidates = match &cli.command {
         Command::Check(args) => args
@@ -128,6 +131,7 @@ fn execute(cli: Cli) -> Result<String, String> {
         Command::Needs { id } => graph::query(&mut catalogs, "needs", Some(&id))?,
         Command::Impact { id } => graph::query(&mut catalogs, "impact", Some(&id))?,
         Command::Graph(options) => concepts::query(&mut catalogs, &options)?,
+        Command::Assess(options) => evidence::query(&options)?,
         Command::Check(_) => graph::query(&mut catalogs, "check", None)?,
         Command::Release { product, tag } => {
             releases::query(&mut catalogs, "release", &product, Some(&tag))?
