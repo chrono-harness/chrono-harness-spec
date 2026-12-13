@@ -404,7 +404,7 @@ fn assess(contract: &str, trace: &Value) -> Value {
     json!({"state":"observed","sources":sources,"scope":"only the linked records, not universal acceptance or inferred reads"})
 }
 
-// verus-boundary 2f8043c0dd2df085dc2367cfc57d46459a1fd24a58915861a15e1f29cf233b45 Encodes native CI requests, checks standalone or collection identities and retains only matching operations.
+// verus-boundary c1a754fa45ed17e128fa99b139681a480bed473e6e03148a156d7b4c03150b9a Encodes native CI requests, checks standalone or collection identities and retains only matching operations.
 fn live(host: &dyn concepts::Host, opts: &Options, independent: bool) -> Result<Value> {
     let mut request =
         json!({"repository":opts.repository,"run_id":opts.run,"attempt":opts.collection_attempt});
@@ -456,7 +456,27 @@ fn live(host: &dyn concepts::Host, opts: &Options, independent: bool) -> Result<
             .as_array_mut()
             .ok_or("missing standalone operations")?;
         operations.retain(|op| selected(op, opts, false));
-        if operations.is_empty() && (opts.input.is_some() || opts.failure_id.is_some()) {
+        if !operations.is_empty() {
+            return Ok(result);
+        }
+        let needs_operation = opts.input.is_some()
+            || opts.failure_id.as_ref().is_some_and(|id| {
+                let judgment = &result["judgment"];
+                let failure = &judgment["failure"];
+                let mut matches = judgment["results"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .enumerate()
+                    .filter(|(_, row)| row["id"] == *id && row["status"] == "failed");
+                let Some((index, row)) = matches.next() else {
+                    return true;
+                };
+                matches.next().is_some()
+                    || failure["result"] != *row
+                    || failure["source"] != format!("check.json#/response/results/{index}")
+            });
+        if needs_operation {
             result["status"] = json!("missing");
             result["diagnostics"] = json!(["no matching standalone operation"]);
         }
@@ -556,6 +576,56 @@ mod tests {
         assert!(live(&host, &opts, true).unwrap_err().contains("producer"));
         host.0["attempt"] = json!(1);
         assert!(live(&host, &opts, true).unwrap_err().contains("run"));
+    }
+    #[test]
+    fn standalone_judgment_can_fail_before_any_process() {
+        struct Standalone(Value);
+        impl concepts::Host for Standalone {
+            fn call(&self, tool: &str, args: &[&str], input: Option<&Value>) -> Result<Vec<u8>> {
+                assert_eq!((tool, args), ("chrono-ci", &["trace-run-v1"][..]));
+                assert_eq!(
+                    input.unwrap(),
+                    &json!({"repository":"o/r","run_id":12,"attempt":2,"failure_id":"ci.inventory"})
+                );
+                Ok(self.0.to_string().into_bytes())
+            }
+        }
+        let mut opts = Options {
+            criterion: None,
+            repository: "o/r".into(),
+            candidate: None,
+            run: 12,
+            collection_attempt: 2,
+            unit: None,
+            job_id: None,
+            failure_id: Some("ci.inventory".into()),
+            collection: None,
+            original: None,
+            input: None,
+        };
+        let failed = json!({"id":"ci.inventory","status":"failed","exit_code":null});
+        let mut host = Standalone(
+            json!({"schema":"chrono-ci-trace/v1","repository":"o/r","run_id":12,
+            "attempt":2,"status":"resolved","standalone":{"attempt":2,"report_sha256":"a".repeat(64),"request_id":"r"},
+            "units":[],"operations":[],"judgment":{"candidate":"c".repeat(40),"results":[failed],
+                "failure":{"source":"check.json#/response/results/0","result":failed}}}),
+        );
+        assert_eq!(live(&host, &opts, false).unwrap(), host.0);
+        opts.input = Some("b".repeat(64));
+        assert_eq!(live(&host, &opts, false).unwrap()["status"], "missing");
+        opts.input = None;
+        host.0["judgment"]["failure"]["result"]["id"] = json!("other");
+        assert_eq!(live(&host, &opts, false).unwrap()["status"], "missing");
+        host.0["judgment"]["failure"]["result"] = failed.clone();
+        host.0["judgment"]["results"] = json!([failed, failed]);
+        assert_eq!(live(&host, &opts, false).unwrap()["status"], "missing");
+        host.0["judgment"]["results"] = json!([failed]);
+        host.0["operations"] = json!([{"operation":"ci.inventory","status":"failed","process":{"declared_stdin_sha256":"b".repeat(64)}}]);
+        opts.input = Some("b".repeat(64));
+        assert_eq!(
+            live(&host, &opts, false).unwrap()["operations"],
+            host.0["operations"]
+        );
     }
     #[test]
     fn standalone_failure_preserves_process_without_implying_collection() {

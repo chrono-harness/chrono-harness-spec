@@ -4,6 +4,8 @@ Query Chrono Harness capability contracts, their dependency graph and published 
 
 Build the executable with `cargo build --release --locked`. Run it in a checkout of chrono-harness-main or pass `--spec-dir DIR` to select the directory containing its catalog and fixed index.
 
+For an index with registered hosts, `check` also validates the committed entry and pinned hosts with `chrono-judge-registration` and `chrono-instructions`. Missing coverage or stale bindings cause exit 2. A proposed catalog supplied via `--candidate` checks catalog dependencies only.
+
 ```sh
 chrono-spec list
 chrono-spec show pr/run-watch --format text

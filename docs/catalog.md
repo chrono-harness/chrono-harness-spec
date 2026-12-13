@@ -14,13 +14,15 @@ mise exec -- chrono-spec versions pr/run-watch
 
 ## 查一条带版本的路径
 
+当索引登记了外部宿主时，`check` 复用图查询的登记结果，核对入口提交和列出的各宿主。绑定失效、条件缺失或登记不可读时退出 2。成功时 `binding_hosts` 是核对的宿主数。传入 `--candidate` 时只代入目录验证前置关系，不验证尚未提交的宿主文件。
+
 在入口仓运行 `chrono-spec graph ci/collect-original-reports`。省略起点可枚举快照。使用 `--reverse` 反查，重复 `--relation` 取并集。沿 `predecessors` 回到起点，按 `edges` 的原方向、关系和来源复核。图遍历只表示可达。引用可互指，证据没有因此通过验证。读取失败的来源列在 `gaps` 中，部分查询退出 0 不表示全图完整。用 `check` 严格核对目录。
 
 条款身份为能力 ID 加 `@版本`。产品版本来自固定索引，入口本地目录用解析后的 JSON 内容摘要标识。条件与证据再加类型和文本摘要。摘要只作区分，不用于认证。定位使用原始数组位置。跨版本迁移或拆分要显式给出新旧端点，不能复用序号。
 
 入口仓提交 `.chrono-harness/criterion-bindings.json` 后，可直接执行 `chrono-spec graph cost.measure --reverse` 或 `chrono-spec graph README.md`。查询按固定 Git 树取得登记和条款。规则由宿主安装的 `chrono-instructions rules --host-root . --trace --embedded` 核对，选择与受管块文件的摘要须与提交匹配。实际是否被 agent 读取仍需要使用回执。工具不支持、来源不一致或不可读时查阅 `gaps`。多个候选共享短名时，按提示改用完整标识。
 
-外部宿主在 `sources.json` 的可选 `hosts` 对象里登记仓库全名和实际采用的规则语言（`en` 或 `zh-CN`）。仓库必须已在 `repositories` 中固定。在线读取用 gh 获取固定树，以 HTTPS 读取所需原件。离线读取用 `--checkouts` 指定的 Git 对象。在临时目录中只重建规则输入、指南和已确认的别名。重复短名优先使用入口仓，指定其他仓时用 `graph diagnostics::README.md`。同一范围内有多个匹配项时给出候选。
+外部宿主在 `sources.json` 的可选 `hosts` 对象里登记仓库全名和实际采用的规则语言（`en` 或 `zh-CN`）。仓库必须已在 `repositories` 中固定。在线读取通过 HTTPS 取得固定目录，用临时裸仓仅取登记提交的一层快照，不检出工作树。离线读取用 `--checkouts` 指定的 Git 对象。在临时目录中只重建规则输入、指南和已确认的别名。重复短名优先使用入口仓，指定其他仓时用 `graph diagnostics::README.md`。同一范围内有多个匹配项时给出候选。
 
 当前指南与生效选择一致时，宿主通过 `adopts` 指向所选规则。没有相应条件的规则也可按 `产品::规则名` 反查宿主。该边只证明指南采用，不能推出 agent 已经照做。已绑定的文件节点通过 `registration` 返回固定 FILEMAP 原行，包含负责方、成本、直接测试边和已登记的证明根。成本为 unmeasured 时仍未知，实际执行以操作回执为准。
 
@@ -51,6 +53,8 @@ mise exec -- chrono-spec versions pr/run-watch
 退出 0 时返回全部操作顺序。退出 1 时只可继续 order 内的操作。blocked 为每个受阻操作指向一个尚未满足的前提，沿链可达 cycles 中逐边闭合的见证。waits 保留全部等待边。比如两个构建各等对方的接口时，把接口抽到一个无前置的库，再让双方分别等它，二者便可独立构建。输入缺项或端点类型不符退出 2。声明范围的完整性由计划生产者保证。
 
 ## 从条件查到报告和操作
+
+在独立报告中，`--failure-id` 可定位尚未启动进程时的唯一失败判定。此时 `trace.status` 为 `resolved`，原件见 `judgment.failure`，操作列表可以为空。指定 `--input` 仍需匹配操作输入。
 
 具备目标仓 Actions 读取权限时，在已固定来源的入口仓运行
 
@@ -102,6 +106,8 @@ origins 的键是唯一原件 ID，值含 source、issued、expires 和 request�
 直接依据和每个完整的 `any` 分支分别可支持命题。分支内必须满足所有前提。支持在 issued 时生效，在 expires 时失效。已接纳的 refutes 即使后来不可读也阻止复用；同一来源在较晚时刻提交的有效 corrects 记录须用 target 指向原反证，作用域也须一致。更正本身不提供正面支持。计算撤回时重新判断观测资格，再复用前提未改变的推导。输出 evaluated 表示实际求值的命题，changed 给出含理由变化的结果。
 
 ## 何时停止补证
+
+显式结果表的 `scope_source=caller-table` 只表示按调用方给出的范围对照。需要宿主范围授权时，使用规则输入并核实 `scope_source=receiver-grant`。两条路径都要求工作量相同、窗口可比且余额为正。
 
 使用 `chrono-spec decide --case case.json --window window.json --policy policy.json --records records.json`。宿主登记目标、比较的分辨率、硬前提、风险上限和按优先级排列的规则。例如同一交付中，两个上游都未就绪才要改排期。
 

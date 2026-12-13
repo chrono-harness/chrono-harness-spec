@@ -15,77 +15,55 @@ pub(crate) trait Host {
     fn call(&self, tool: &str, args: &[&str], input: Option<&Value>) -> Result<Vec<u8>>;
 }
 
-struct Provider<'a> {
-    local: Local<'a>,
-    locale: &'a str,
-    online: bool,
+// verus-boundary 716f208cd2f1dc4ff4fa07533a346a3977422423b20ebe45189e8ff7d84d0782 Fetches only the indexed commit into an isolated bare repository.
+fn fetch_snapshot(host: &dyn Host, repo: &str, commit: &str) -> Result<()> {
+    host.call("git", &["init", "--bare", "--quiet"], None)?;
+    let url = format!("https://github.com/{repo}.git");
+    host.call(
+        "git",
+        &[
+            "fetch",
+            "--quiet",
+            "--depth=1",
+            "--no-tags",
+            "--no-recurse-submodules",
+            &url,
+            commit,
+        ],
+        None,
+    )?;
+    Ok(())
 }
 
-// verus-boundary 28a209f7713975f41ce0ef319c3085d3c806c752fb8ab58d0e5f19c1911c5431 Reads a pinned Git tree locally or over HTTPS and reconstructs the declared guide inputs in a temporary directory.
+// verus-boundary 93db1c842f824bd32bb380677c3ad13685bb0af1da20e69b674dd4402575231a Reads the indexed tree from Git and reconstructs only the declared guide inputs.
 fn provider_graph(
-    provider: &Provider<'_>,
+    checkout: Option<&Path>,
+    language: &str,
     repo: &str,
     commit: &str,
     catalog: &Value,
 ) -> Result<Value> {
-    let host = &provider.local;
-    let mut tree = BTreeMap::new();
-    if provider.online {
-        let endpoint = format!("repos/{repo}/git/trees/{commit}?recursive=1");
-        let response = unique_json(&host.call("gh", &["api", &endpoint], None)?)?;
-        if response["truncated"] != false {
-            return Err(format!("{repo}: incomplete tree"));
-        }
-        for item in list(&response, "tree")? {
-            if item["type"] == "tree" {
-                continue;
-            }
-            let path = field(item, "path")?.to_owned();
-            if tree.insert(path, field(item, "mode")?.to_owned()).is_some() {
-                return Err("duplicate tree path".into());
-            }
-        }
+    let scratch;
+    let host = &Local(if let Some(path) = checkout {
+        path
     } else {
-        let files = host.call("git", &["ls-tree", "-rz", commit], None)?;
-        for item in std::str::from_utf8(&files)
-            .map_err(|e| e.to_string())?
-            .split_terminator('\0')
-        {
-            let (info, path) = item.split_once('\t').ok_or("malformed tree")?;
-            tree.insert(
-                path.to_owned(),
-                info.split_once(' ').ok_or("malformed mode")?.0.to_owned(),
-            );
-        }
+        scratch = tempfile::tempdir().map_err(|e| e.to_string())?;
+        fetch_snapshot(&Local(scratch.path()), repo, commit)?;
+        scratch.path()
+    });
+    let mut tree = BTreeMap::new();
+    let files = host.call("git", &["ls-tree", "-rz", commit], None)?;
+    for item in std::str::from_utf8(&files)
+        .map_err(|e| e.to_string())?
+        .split_terminator('\0')
+    {
+        let (info, path) = item.split_once('\t').ok_or("malformed tree")?;
+        tree.insert(
+            path.to_owned(),
+            info.split_once(' ').ok_or("malformed mode")?.0.to_owned(),
+        );
     }
-    let fetch = |path: &str| {
-        if provider.online {
-            let path = path
-                .split('/')
-                .map(|part| {
-                    percent_encoding::utf8_percent_encode(part, percent_encoding::NON_ALPHANUMERIC)
-                        .to_string()
-                })
-                .collect::<Vec<_>>()
-                .join("/");
-            let url = format!("https://raw.githubusercontent.com/{repo}/{commit}/{path}");
-            host.call(
-                "curl",
-                &[
-                    "--disable",
-                    "--proto",
-                    "=https",
-                    "--fail",
-                    "--silent",
-                    "--show-error",
-                    &url,
-                ],
-                None,
-            )
-        } else {
-            host.call("git", &["show", &format!("{commit}:{path}")], None)
-        }
-    };
+    let fetch = |path: &str| host.call("git", &["show", &format!("{commit}:{path}")], None);
     let mut docs = json!({});
     for (name, mode) in &tree {
         if name == BINDINGS
@@ -130,7 +108,7 @@ fn provider_graph(
                 _ => return Err(format!("missing or unsupported {path}")),
             }
         }
-        let locale = format!("CHRONO_INSTRUCTIONS_LOCALE={}", provider.locale);
+        let locale = format!("CHRONO_INSTRUCTIONS_LOCALE={language}");
         let trace = Local(scratch.path()).call(
             "env",
             &[
@@ -778,7 +756,7 @@ fn registration_owner(opts: &Options) -> Option<&str> {
     Some(requirement.split_once('/')?.0)
 }
 
-// verus-boundary acae928ecd9d921e71c899e144443ac3b3d2f699da18fec7e3de40d881479d25 Reads pinned source manifests and the registered resolver response, validating owner-qualified JSON endpoints.
+// verus-boundary f0d715f4e1ab219d6510e750ad4f6ba280251610d063ab9c78ad0d9cc286cb24 Reads pinned source manifests and the registered resolver response, validating owner-qualified JSON endpoints.
 fn registered(catalogs: &mut Catalogs<'_>, owner: Option<&str>) -> Result<Snapshot> {
     let mut snapshot = Snapshot::default();
     let root = catalogs
@@ -817,13 +795,9 @@ fn registered(catalogs: &mut Catalogs<'_>, owner: Option<&str>) -> Result<Snapsh
                 let host_result = if !selected {
                     None
                 } else if let Some(locale) = locale {
-                    let provider = Provider {
-                        local: Local(checkout.as_deref().unwrap_or(&root)),
-                        locale: &locale,
-                        online: checkout.is_none(),
-                    };
                     Some(provider_graph(
-                        &provider,
+                        checkout.as_deref(),
+                        &locale,
                         &repo,
                         revision.as_deref().ok_or("missing pin")?,
                         doc,
@@ -848,6 +822,10 @@ fn registered(catalogs: &mut Catalogs<'_>, owner: Option<&str>) -> Result<Snapsh
                                         .condition_gaps
                                         .insert((repo.clone(), id.clone()), diagnostics.clone());
                                 }
+                            } else {
+                                snapshot
+                                    .gaps
+                                    .insert(repo.clone(), "missing binding coverage".into());
                             }
                             snapshot.fragment(&fragment)?;
                             for edge in list(&fragment, "edges")? {
@@ -884,6 +862,41 @@ fn registered(catalogs: &mut Catalogs<'_>, owner: Option<&str>) -> Result<Snapsh
         }
     }
     Ok(snapshot)
+}
+
+// verus-boundary 06e9ddc7550017fb297a678e04fd902699d013cf56b0a108210798d24bdf63de Uses only indexed hosts and the committed entry snapshot for binding validation.
+pub(crate) fn check_bindings(catalogs: &mut Catalogs<'_>) -> Result<usize> {
+    if !catalogs
+        .folder
+        .parent()
+        .ok_or("missing host root")?
+        .join(BINDINGS)
+        .is_file()
+    {
+        return Err(format!("{MAIN}: missing {BINDINGS}"));
+    }
+    let snapshot = registered(catalogs, None)?;
+    require_complete(&snapshot)?;
+    Ok(catalogs.hosts.len() + 1)
+}
+
+// verus-boundary 9fa14c84881d472a6c05915ead7db87640caac07038620c5c299b47b245882e1 Returns the original registrar and source diagnostics for a rejected index.
+fn require_complete(snapshot: &Snapshot) -> Result<()> {
+    if snapshot.gaps.is_empty() && snapshot.condition_gaps.is_empty() {
+        return Ok(());
+    }
+    let mut errors: Vec<_> = snapshot
+        .gaps
+        .iter()
+        .map(|(repo, why)| format!("{repo}: {why}"))
+        .collect();
+    errors.extend(
+        snapshot
+            .condition_gaps
+            .iter()
+            .map(|((repo, id), why)| format!("{repo} {id}: {why}")),
+    );
+    Err(format!("incomplete bindings:\n{}", errors.join("\n")))
 }
 
 // verus-boundary 9b4b4ab66fe8e921924ff8fb44963eeb9997fdb6791db6966d317c8f6218ca39 Projects incoming graph paths and diagnostics for contracts supplied by the fixed hosts.
@@ -1394,6 +1407,65 @@ mod tests {
     }
     const REV: &str = "1111111111111111111111111111111111111111";
     struct Fixture(&'static str);
+    #[test]
+    fn fetch_only_the_indexed_commit_and_propagate_failure() {
+        struct Git(std::cell::Cell<usize>);
+        impl Host for Git {
+            fn call(&self, tool: &str, args: &[&str], input: Option<&Value>) -> Result<Vec<u8>> {
+                assert_eq!(tool, "git");
+                assert!(input.is_none());
+                match self.0.replace(self.0.get() + 1) {
+                    0 => {
+                        assert_eq!(args, ["init", "--bare", "--quiet"]);
+                        Ok(vec![])
+                    }
+                    1 => {
+                        assert_eq!(
+                            args,
+                            [
+                                "fetch",
+                                "--quiet",
+                                "--depth=1",
+                                "--no-tags",
+                                "--no-recurse-submodules",
+                                "https://github.com/chrono-harness/chrono-harness-ci.git",
+                                REV
+                            ]
+                        );
+                        Err("missing pin".into())
+                    }
+                    _ => panic!("unexpected command"),
+                }
+            }
+        }
+        assert_eq!(
+            fetch_snapshot(
+                &Git(std::cell::Cell::new(0)),
+                "chrono-harness/chrono-harness-ci",
+                REV
+            )
+            .unwrap_err(),
+            "missing pin"
+        );
+    }
+    #[test]
+    fn strict_index_rejects_source_and_condition_gaps() {
+        let mut snap = Snapshot::default();
+        require_complete(&snap).unwrap();
+        snap.gaps.insert(MAIN.into(), "missing source".into());
+        assert!(
+            require_complete(&snap)
+                .unwrap_err()
+                .contains("missing source")
+        );
+        snap.gaps.clear();
+        for key in ["stale", "missing"] {
+            snap.condition_gaps
+                .insert((MAIN.into(), key.into()), json!([key]));
+        }
+        let err = require_complete(&snap).unwrap_err();
+        assert!(err.contains(MAIN) && err.contains("stale") && err.contains("missing"));
+    }
     #[test]
     fn withdrawal_does_not_hide_unaffected_rules() {
         let mut snap = Snapshot::default();

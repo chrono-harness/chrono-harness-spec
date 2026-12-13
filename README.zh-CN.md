@@ -8,7 +8,7 @@
 | `chrono-spec show ID --format text` | 阅读负责仓的条款和验收 |
 | `chrono-spec needs ID` | 查询全部前置能力 |
 | `chrono-spec impact ID` | 查询受影响的能力 |
-| `chrono-spec check` | 核对目录、依赖和环 |
+| `chrono-spec check` | 核对目录、依赖和环。索引登记宿主时还核对提交中的条件绑定 |
 | `chrono-spec release PRODUCT TAG` | 读取某次公开发行与固定源码的关系 |
 | `chrono-spec versions ID` | 从一项能力反查版本、计划及缺证 |
 
