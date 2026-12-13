@@ -22,7 +22,7 @@ mise exec -- chrono-spec versions pr/run-watch
 
 入口仓提交 `.chrono-harness/criterion-bindings.json` 后，可直接执行 `chrono-spec graph cost.measure --reverse` 或 `chrono-spec graph README.md`。查询按固定 Git 树取得登记和条款。规则由宿主安装的 `chrono-instructions rules --host-root . --trace --embedded` 核对，选择与受管块文件的摘要须与提交匹配。实际是否被 agent 读取仍需要使用回执。工具不支持、来源不一致或不可读时查阅 `gaps`。多个候选共享短名时，按提示改用完整标识。
 
-外部宿主在 `sources.json` 的可选 `hosts` 对象里登记仓库全名和实际采用的规则语言（`en` 或 `zh-CN`）。仓库必须已在 `repositories` 中固定。在线读取用 gh 获取固定树，以 HTTPS 读取所需原件。离线读取用 `--checkouts` 指定的 Git 对象。在临时目录中只重建规则输入、指南和已确认的别名。重复短名优先使用入口仓，指定其他仓时用 `graph diagnostics::README.md`。同一范围内有多个匹配项时给出候选。
+外部宿主在 `sources.json` 的可选 `hosts` 对象里登记仓库全名和实际采用的规则语言（`en` 或 `zh-CN`）。仓库必须已在 `repositories` 中固定。在线读取通过 HTTPS 取得固定目录，用临时裸仓仅取登记提交的一层快照，不检出工作树。离线读取用 `--checkouts` 指定的 Git 对象。在临时目录中只重建规则输入、指南和已确认的别名。重复短名优先使用入口仓，指定其他仓时用 `graph diagnostics::README.md`。同一范围内有多个匹配项时给出候选。
 
 当前指南与生效选择一致时，宿主通过 `adopts` 指向所选规则。没有相应条件的规则也可按 `产品::规则名` 反查宿主。该边只证明指南采用，不能推出 agent 已经照做。已绑定的文件节点通过 `registration` 返回固定 FILEMAP 原行，包含负责方、成本、直接测试边和已登记的证明根。成本为 unmeasured 时仍未知，实际执行以操作回执为准。
 
