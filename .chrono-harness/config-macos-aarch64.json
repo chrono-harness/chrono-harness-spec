@@ -4,8 +4,8 @@
   "enforcement": "enabled",
   "runner": {
     "path": ".chrono-harness/bin/chrono-harness",
-    "version": "0.1.48",
-    "sha256": "9188fd605663b712e3b63ef2cb5a0c5f966eeab060bb0f9b6f049cbe5d3076de"
+    "version": "0.1.49",
+    "sha256": "214469fdd23acf567255e6dc8e338be1fb6db351130b036d87d85f23e318a0d4"
   },
   "registries": {
     "judges": ".chrono-harness/judges-macos-aarch64.json",
@@ -77,7 +77,7 @@
         "id": "installed-registration",
         "location": ".chrono-harness/bin/chrono-judge-registration",
         "presence": "present",
-        "sha256": "946b610143f9810bbaeb656da5de005565264b806ce976f7a6d3eacf833b9500"
+        "sha256": "72d3d37b6ca1b2826d566204057a67a3e92b1b2de0d493e199e93dd437da2951"
       },
       {
         "id": "installed-filemap",
@@ -119,19 +119,19 @@
         "id": "installed-inputs",
         "location": ".chrono-harness/bin/chrono-inputs",
         "presence": "present",
-        "sha256": "f38cef9d7a66fe8b3a7287261200f2b119f79e7b9e43bbfaaa66a060cef7eadc"
+        "sha256": "7292f0f94613edbb5d7a04b4c6941cf7ae528a8d073f3382040188e1a57601f7"
       },
       {
         "id": "installed-harness",
         "location": ".chrono-harness/bin/chrono-harness",
         "presence": "present",
-        "sha256": "9188fd605663b712e3b63ef2cb5a0c5f966eeab060bb0f9b6f049cbe5d3076de"
+        "sha256": "214469fdd23acf567255e6dc8e338be1fb6db351130b036d87d85f23e318a0d4"
       },
       {
         "id": "installed-worktree",
         "location": ".chrono-harness/bin/chrono-worktree",
         "presence": "present",
-        "sha256": "5349f84486e422f87e4bc09195d1d7e231e567e11fe4ba044c89d508b90ccd05"
+        "sha256": "d966c052a5b88c11a265833e10e425ee56faca43b547f564edfc7bf83e4a5ecd"
       },
       {
         "id": "installed-ci",
@@ -354,7 +354,7 @@
       "version_argv": [
         "--version"
       ],
-      "expected_version": "chrono-judge-registration 0.1.49"
+      "expected_version": "chrono-judge-registration 0.1.50"
     },
     {
       "id": "chrono-judge-mixed",
@@ -399,7 +399,7 @@
       "version_argv": [
         "--version"
       ],
-      "expected_version": "chrono-harness 0.1.48"
+      "expected_version": "chrono-harness 0.1.49"
     },
     {
       "id": "chrono-worktree",
@@ -408,7 +408,7 @@
       "version_argv": [
         "--version"
       ],
-      "expected_version": "chrono-worktree 0.1.32"
+      "expected_version": "chrono-worktree 0.1.33"
     },
     {
       "id": "chrono-ci",
@@ -444,7 +444,7 @@
       "version_argv": [
         "--version"
       ],
-      "expected_version": "chrono-inputs 0.1.22"
+      "expected_version": "chrono-inputs 0.1.24"
     },
     {
       "id": "verus",
