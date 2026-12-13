@@ -123,7 +123,7 @@ fn show_text(result: &Value) -> String {
     text
 }
 
-// verus-boundary 5c9c793b30cf8a721d5ce2f6cbcfc1e45b718e5b1e6a6e89142a64bf761b2654 Dispatches CLI requests against the pinned catalogs and encodes the command status.
+// verus-boundary 7e665d2e99702e683fbb403e87d1417e269ce48e422751195e542bd1ba755b2a Dispatches CLI requests against the pinned catalogs and encodes the command status.
 fn execute(cli: Cli) -> Result<(String, ExitCode), String> {
     if let Command::Plan {
         fragment,
@@ -179,7 +179,14 @@ fn execute(cli: Cli) -> Result<(String, ExitCode), String> {
         Command::Plan { .. } => unreachable!(),
         Command::Assess(options) => evidence::query(&mut catalogs, &options)?,
         Command::Decide(options) => decision::query(&mut catalogs, &options)?,
-        Command::Check(_) => graph::query(&mut catalogs, "check", None)?,
+        Command::Check(_) => {
+            let mut summary = graph::query(&mut catalogs, "check", None)?;
+            if candidates.is_empty() && !catalogs.hosts.is_empty() {
+                summary["binding_hosts"] =
+                    serde_json::json!(concepts::check_bindings(&mut catalogs)?);
+            }
+            summary
+        }
         Command::Release { product, tag } => {
             releases::query(&mut catalogs, "release", &product, Some(&tag))?
         }

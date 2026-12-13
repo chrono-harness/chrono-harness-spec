@@ -14,6 +14,8 @@ mise exec -- chrono-spec versions pr/run-watch
 
 ## 查一条带版本的路径
 
+当索引登记了外部宿主时，`check` 复用图查询的登记结果，核对入口提交和列出的各宿主。绑定失效、条件缺失或登记不可读时退出 2。成功时 `binding_hosts` 是核对的宿主数。传入 `--candidate` 时只代入目录验证前置关系，不验证尚未提交的宿主文件。
+
 在入口仓运行 `chrono-spec graph ci/collect-original-reports`。省略起点可枚举快照。使用 `--reverse` 反查，重复 `--relation` 取并集。沿 `predecessors` 回到起点，按 `edges` 的原方向、关系和来源复核。图遍历只表示可达。引用可互指，证据没有因此通过验证。读取失败的来源列在 `gaps` 中，部分查询退出 0 不表示全图完整。用 `check` 严格核对目录。
 
 条款身份为能力 ID 加 `@版本`。产品版本来自固定索引，入口本地目录用解析后的 JSON 内容摘要标识。条件与证据再加类型和文本摘要。摘要只作区分，不用于认证。定位使用原始数组位置。跨版本迁移或拆分要显式给出新旧端点，不能复用序号。
@@ -51,6 +53,8 @@ mise exec -- chrono-spec versions pr/run-watch
 退出 0 时返回全部操作顺序。退出 1 时只可继续 order 内的操作。blocked 为每个受阻操作指向一个尚未满足的前提，沿链可达 cycles 中逐边闭合的见证。waits 保留全部等待边。比如两个构建各等对方的接口时，把接口抽到一个无前置的库，再让双方分别等它，二者便可独立构建。输入缺项或端点类型不符退出 2。声明范围的完整性由计划生产者保证。
 
 ## 从条件查到报告和操作
+
+在独立报告中，`--failure-id` 可定位尚未启动进程时的唯一失败判定。此时 `trace.status` 为 `resolved`，原件见 `judgment.failure`，操作列表可以为空。指定 `--input` 仍需匹配操作输入。
 
 具备目标仓 Actions 读取权限时，在已固定来源的入口仓运行
 
@@ -102,6 +106,8 @@ origins 的键是唯一原件 ID，值含 source、issued、expires 和 request�
 直接依据和每个完整的 `any` 分支分别可支持命题。分支内必须满足所有前提。支持在 issued 时生效，在 expires 时失效。已接纳的 refutes 即使后来不可读也阻止复用；同一来源在较晚时刻提交的有效 corrects 记录须用 target 指向原反证，作用域也须一致。更正本身不提供正面支持。计算撤回时重新判断观测资格，再复用前提未改变的推导。输出 evaluated 表示实际求值的命题，changed 给出含理由变化的结果。
 
 ## 何时停止补证
+
+显式结果表的 `scope_source=caller-table` 只表示按调用方给出的范围对照。需要宿主范围授权时，使用规则输入并核实 `scope_source=receiver-grant`。两条路径都要求工作量相同、窗口可比且余额为正。
 
 使用 `chrono-spec decide --case case.json --window window.json --policy policy.json --records records.json`。宿主登记目标、比较的分辨率、硬前提、风险上限和按优先级排列的规则。例如同一交付中，两个上游都未就绪才要改排期。
 

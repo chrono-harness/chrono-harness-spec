@@ -32,10 +32,17 @@ pub fn scope_authorized(
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(result =>
+    ensures result == (comparable && same_work && remaining > 0)
+))]
+pub fn usable_window(comparable: bool, same_work: bool, remaining: u64) -> bool {
+    comparable && same_work && remaining > 0
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result =>
     ensures result == (comparable && same_work && remaining > 0 && cost > 0 && cost <= remaining)
 ))]
 pub fn affordable(comparable: bool, same_work: bool, remaining: u64, cost: u64) -> bool {
-    comparable && same_work && remaining > 0 && cost > 0 && cost <= remaining
+    usable_window(comparable, same_work, remaining) && cost > 0 && cost <= remaining
 }
 
 /// Index zero denotes no admissible action. Every declared outcome must agree.

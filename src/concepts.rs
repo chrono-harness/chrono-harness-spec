@@ -21,7 +21,7 @@ struct Provider<'a> {
     online: bool,
 }
 
-// verus-boundary 28a209f7713975f41ce0ef319c3085d3c806c752fb8ab58d0e5f19c1911c5431 Reads a pinned Git tree locally or over HTTPS and reconstructs the declared guide inputs in a temporary directory.
+// verus-boundary beb5d34909f2c384c9999e9fbdaa614f8b3c755379c3b5c253d301f7c4960d19 Reads a pinned Git tree locally or over HTTPS and reconstructs the declared guide inputs in a temporary directory.
 fn provider_graph(
     provider: &Provider<'_>,
     repo: &str,
@@ -32,7 +32,27 @@ fn provider_graph(
     let mut tree = BTreeMap::new();
     if provider.online {
         let endpoint = format!("repos/{repo}/git/trees/{commit}?recursive=1");
-        let response = unique_json(&host.call("gh", &["api", &endpoint], None)?)?;
+        let response = if std::env::var_os("GITHUB_ACTIONS").is_some()
+            && std::env::var_os("GH_TOKEN").is_none()
+            && std::env::var_os("GITHUB_TOKEN").is_none()
+        {
+            let url = format!("https://api.github.com/{endpoint}");
+            unique_json(&host.call(
+                "curl",
+                &[
+                    "--disable",
+                    "--proto",
+                    "=https",
+                    "--fail",
+                    "--silent",
+                    "--show-error",
+                    &url,
+                ],
+                None,
+            )?)?
+        } else {
+            unique_json(&host.call("gh", &["api", &endpoint], None)?)?
+        };
         if response["truncated"] != false {
             return Err(format!("{repo}: incomplete tree"));
         }
@@ -778,7 +798,7 @@ fn registration_owner(opts: &Options) -> Option<&str> {
     Some(requirement.split_once('/')?.0)
 }
 
-// verus-boundary acae928ecd9d921e71c899e144443ac3b3d2f699da18fec7e3de40d881479d25 Reads pinned source manifests and the registered resolver response, validating owner-qualified JSON endpoints.
+// verus-boundary 1fc234de97f9a493e0b8526fecafa1b8f76f1954ec6b9cfc0751724d65f925fe Reads pinned source manifests and the registered resolver response, validating owner-qualified JSON endpoints.
 fn registered(catalogs: &mut Catalogs<'_>, owner: Option<&str>) -> Result<Snapshot> {
     let mut snapshot = Snapshot::default();
     let root = catalogs
@@ -848,6 +868,10 @@ fn registered(catalogs: &mut Catalogs<'_>, owner: Option<&str>) -> Result<Snapsh
                                         .condition_gaps
                                         .insert((repo.clone(), id.clone()), diagnostics.clone());
                                 }
+                            } else {
+                                snapshot
+                                    .gaps
+                                    .insert(repo.clone(), "missing binding coverage".into());
                             }
                             snapshot.fragment(&fragment)?;
                             for edge in list(&fragment, "edges")? {
@@ -884,6 +908,41 @@ fn registered(catalogs: &mut Catalogs<'_>, owner: Option<&str>) -> Result<Snapsh
         }
     }
     Ok(snapshot)
+}
+
+// verus-boundary 06e9ddc7550017fb297a678e04fd902699d013cf56b0a108210798d24bdf63de Uses only indexed hosts and the committed entry snapshot for binding validation.
+pub(crate) fn check_bindings(catalogs: &mut Catalogs<'_>) -> Result<usize> {
+    if !catalogs
+        .folder
+        .parent()
+        .ok_or("missing host root")?
+        .join(BINDINGS)
+        .is_file()
+    {
+        return Err(format!("{MAIN}: missing {BINDINGS}"));
+    }
+    let snapshot = registered(catalogs, None)?;
+    require_complete(&snapshot)?;
+    Ok(catalogs.hosts.len() + 1)
+}
+
+// verus-boundary 9fa14c84881d472a6c05915ead7db87640caac07038620c5c299b47b245882e1 Returns the original registrar and source diagnostics for a rejected index.
+fn require_complete(snapshot: &Snapshot) -> Result<()> {
+    if snapshot.gaps.is_empty() && snapshot.condition_gaps.is_empty() {
+        return Ok(());
+    }
+    let mut errors: Vec<_> = snapshot
+        .gaps
+        .iter()
+        .map(|(repo, why)| format!("{repo}: {why}"))
+        .collect();
+    errors.extend(
+        snapshot
+            .condition_gaps
+            .iter()
+            .map(|((repo, id), why)| format!("{repo} {id}: {why}")),
+    );
+    Err(format!("incomplete bindings:\n{}", errors.join("\n")))
 }
 
 // verus-boundary 9b4b4ab66fe8e921924ff8fb44963eeb9997fdb6791db6966d317c8f6218ca39 Projects incoming graph paths and diagnostics for contracts supplied by the fixed hosts.
@@ -1394,6 +1453,24 @@ mod tests {
     }
     const REV: &str = "1111111111111111111111111111111111111111";
     struct Fixture(&'static str);
+    #[test]
+    fn strict_index_rejects_source_and_condition_gaps() {
+        let mut snap = Snapshot::default();
+        require_complete(&snap).unwrap();
+        snap.gaps.insert(MAIN.into(), "missing source".into());
+        assert!(
+            require_complete(&snap)
+                .unwrap_err()
+                .contains("missing source")
+        );
+        snap.gaps.clear();
+        for key in ["stale", "missing"] {
+            snap.condition_gaps
+                .insert((MAIN.into(), key.into()), json!([key]));
+        }
+        let err = require_complete(&snap).unwrap_err();
+        assert!(err.contains(MAIN) && err.contains("stale") && err.contains("missing"));
+    }
     #[test]
     fn withdrawal_does_not_hide_unaffected_rules() {
         let mut snap = Snapshot::default();

@@ -18,7 +18,7 @@ pub struct Options {
     evidence: evidence::Options,
 }
 
-// verus-boundary 328b8dfa4184c6b3a1bca5625c42ed75f51e5a74d86d8fdee856d6aca913948d Loads the receiver assessment, selected decision input and external measurement window.
+// verus-boundary 7a7740d28bba88439900db912d1873562aa9cf130568f631d8040ee988747526 Loads the receiver assessment, selected decision input and external measurement window.
 pub fn query(catalogs: &mut crate::catalog::Catalogs<'_>, opts: &Options) -> Result<Value> {
     let assessment = evidence::query(catalogs, &opts.evidence)?;
     let case = file(&opts.case)?;
@@ -26,13 +26,15 @@ pub fn query(catalogs: &mut crate::catalog::Catalogs<'_>, opts: &Options) -> Res
     let mut answer = if case.get("rules").is_some() {
         joint(&case, &window, &assessment)?
     } else {
-        decide(&case, &window, &assessment["claims"])?
+        let mut comparison = decide(&case, &window, &assessment["claims"])?;
+        comparison["scope_source"] = json!("caller-table");
+        comparison
     };
     answer["assessment"] = assessment;
     Ok(answer)
 }
 
-// verus-boundary ede965ba9259dc4d1ba3bd05878c1339858bf9bd52b1e65e4757e5ab26b334d5 Decodes receiver JSON into scope_authorized and enumerates the declared Boolean rule predicates.
+// verus-boundary f62e3184ce7bbc4d24e7576f4868e69a48b7b9a5c1b6fde60e08ec58b909b4fd Decodes receiver JSON into scope_authorized and enumerates the declared Boolean rule predicates.
 fn joint(case: &Value, window: &Value, assessment: &Value) -> Result<Value> {
     let goal = name(case, "goal")?;
     let owner = name(case, "owner")?;
@@ -58,7 +60,11 @@ fn joint(case: &Value, window: &Value, assessment: &Value) -> Result<Value> {
         ));
     }
     let budget = window["remaining_ms"].as_u64().unwrap_or(0);
-    if window["status"] != "comparable" || window["workload"] != workload || budget == 0 {
+    if !crate::catalog_policy::usable_window(
+        window["status"] == "comparable",
+        window["workload"] == workload,
+        budget,
+    ) {
         return Ok(hold("incomparable or exhausted budget"));
     }
     let limit = case["risk_limit"].as_u64().ok_or("missing risk limit")?;
@@ -145,6 +151,7 @@ fn joint(case: &Value, window: &Value, assessment: &Value) -> Result<Value> {
     let mut result = decide(&table, window, claims)?;
     result["policy"] = case.clone();
     result["scope_sha256"] = json!(digest);
+    result["scope_source"] = json!("receiver-grant");
     result["risk_blocked"] = json!(risk_blocked);
     result["resolution"] = json!(resolution);
     result["axes"] = json!(axes);
@@ -180,7 +187,7 @@ fn strings(v: &Value) -> Result<Vec<&str>> {
     Ok(ordered)
 }
 
-// verus-boundary 361c9c2d3db4ff1fb56f0fa27ab2d097f11108f5ef2015a1a15ba87172630bc0 Projects the selected rows, measured costs and outcomes into can_stop and affordable and renders the supporting witnesses.
+// verus-boundary 2562476d8d493eb6161836c3eeab7a70a224ca602d0a14a8968d780cfd396307 Projects the selected rows, measured costs and outcomes into can_stop and affordable and renders the supporting witnesses.
 fn decide(case: &Value, window: &Value, claims: &Value) -> Result<Value> {
     let goal = name(case, "goal")?;
     let owner = name(case, "owner")?;
@@ -265,15 +272,21 @@ fn decide(case: &Value, window: &Value, claims: &Value) -> Result<Value> {
                 json!({"facts":changed,"from":first,"to":other,"choices":[action,second]});
         }
     }
+    let budget = window["remaining_ms"].as_u64().unwrap_or(0);
+    if !crate::catalog_policy::usable_window(
+        window["status"] == "comparable",
+        window["workload"] == workload,
+        budget,
+    ) {
+        output["reason"] = json!("incomparable or exhausted budget");
+        return Ok(output);
+    }
     if can_stop(covered, expected, &choices) {
         output["decision"] = json!("stop");
         output["action"] = json!(rows.values().next().unwrap());
         output["reason"] = json!("same admissible first choice in every outcome");
         return Ok(output);
     }
-    let budget = window["remaining_ms"]
-        .as_u64()
-        .filter(|_| window["status"] == "comparable" && window["workload"] == workload);
     let mut best = None;
     for (idx, (axis, values)) in axes.iter().enumerate() {
         for (tuple, choice) in &rows {
@@ -298,7 +311,7 @@ fn decide(case: &Value, window: &Value, claims: &Value) -> Result<Value> {
         if crate::catalog_policy::affordable(
             window["status"] == "comparable",
             window["workload"] == workload,
-            budget.unwrap_or(0),
+            budget,
             cost.unwrap_or(0),
         ) {
             output["decision"] = json!("acquire");
@@ -416,6 +429,30 @@ mod tests {
         json!({"goal":"finish","workload":"pair","owner":"host","closed":true,"domains":{"b":["0","1"],"a":["0","1"]},"actions":{"send":["verified"],"hold":[]},"outcomes":rows,"cost_ms":{"a":2,"b":1}})
     }
     #[test]
+    fn every_stop_requires_a_comparable_positive_window() {
+        let rules = json!({"goal":"finish","owner":"host","workload":"pair","scope":"domain","risk_limit":1,"resolution":"one build",
+            "actions":{"send":["verified"]},"risk":{"send":1},"rules":[{"when":{},"prefer":["send"]}]});
+        let evidence = policy(&rules);
+        for (status, workload, remaining, expected) in [
+            ("comparable", "pair", json!(1), "stop"),
+            ("comparable", "pair", json!(0), "hold"),
+            ("unknown", "pair", json!(5), "hold"),
+            ("comparable", "other", json!(5), "hold"),
+            ("comparable", "pair", Value::Null, "hold"),
+        ] {
+            let window = json!({"status":status,"workload":workload,"remaining_ms":remaining});
+            for answer in [
+                joint(&rules, &window, &evidence).unwrap(),
+                decide(&sample(0), &window, &evidence["claims"]).unwrap(),
+            ] {
+                assert_eq!(answer["decision"], expected, "{window}");
+                if expected == "hold" {
+                    assert!(answer.get("action").is_none());
+                }
+            }
+        }
+    }
+    #[test]
     fn all_binary_preferences_on_two_variables() {
         let facts = json!({"verified":{"reusable":true}});
         let window = json!({"status":"comparable","workload":"pair","remaining_ms":5});
@@ -444,7 +481,9 @@ mod tests {
         let w = json!({"status":"comparable","workload":"pair","remaining_ms":0});
         assert_eq!(decide(&t, &w, &facts).unwrap()["decision"], "hold");
         assert_eq!(decide(&t, &json!({}), &facts).unwrap()["decision"], "hold");
-        assert_eq!(decide(&t, &w, &json!({})).unwrap()["action"], "hold");
+        assert!(decide(&t, &w, &json!({})).unwrap().get("action").is_none());
+        let valid = json!({"status":"comparable","workload":"pair","remaining_ms":1});
+        assert_eq!(decide(&t, &valid, &json!({})).unwrap()["action"], "hold");
         t["outcomes"].as_array_mut().unwrap().pop();
         assert_eq!(
             decide(&t, &w, &facts).unwrap()["reason"],
