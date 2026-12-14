@@ -24,5 +24,5 @@
 ],
   "selection": "receipt",
   "bind_registered": false,
-  "resolver": {"version": "0.1.16-alpha.11", "linux_sha256": "2b45bf955ca252da1d16459410d1a3844719beeddfd310b5e5179e3c1e5a5ffe", "macos_sha256": "c9f82ac42e28ab1a8f785b5502baa8c52e31b8d17ac84bbcadc143b0f25f92ad"}
+  "resolver": {"version": "0.1.28", "linux_sha256": "66c70241fd8b1ec92fca782dd54c09743fbb6c7bcae685c08767ba724e15434f", "macos_sha256": "9f083d92d3dbd76056047739951344c196fe2b48b7a66024bdb38f21b52bfabd"}
 }
