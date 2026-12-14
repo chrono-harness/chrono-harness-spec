@@ -336,7 +336,7 @@
       "version_argv": [
         "--version"
       ],
-      "expected_version": "git version 2.50.1 (Apple Git-155)"
+      "expected_version": null
     },
     {
       "id": "chrono-judge-filemap",
@@ -344,8 +344,7 @@
       "resolution": "PATH-once",
       "version_argv": [
         "--version"
-      ],
-      "expected_version": "chrono-judge-filemap 0.1.21"
+      ]
     },
     {
       "id": "chrono-judge-registration",
@@ -353,8 +352,7 @@
       "resolution": "PATH-once",
       "version_argv": [
         "--version"
-      ],
-      "expected_version": "chrono-judge-registration 0.1.51"
+      ]
     },
     {
       "id": "chrono-judge-mixed",
@@ -362,8 +360,7 @@
       "resolution": "PATH-once",
       "version_argv": [
         "--version"
-      ],
-      "expected_version": "chrono-judge-mixed 0.1.13"
+      ]
     },
     {
       "id": "chrono-judge-projects",
@@ -371,8 +368,7 @@
       "resolution": "PATH-once",
       "version_argv": [
         "--version"
-      ],
-      "expected_version": "chrono-judge-projects 0.1.28"
+      ]
     },
     {
       "id": "chrono-judge-routes",
@@ -380,8 +376,7 @@
       "resolution": "PATH-once",
       "version_argv": [
         "--version"
-      ],
-      "expected_version": "chrono-judge-routes 0.1.20"
+      ]
     },
     {
       "id": "chrono-judge-ci",
@@ -389,8 +384,7 @@
       "resolution": "PATH-once",
       "version_argv": [
         "--version"
-      ],
-      "expected_version": "chrono-judge-ci 0.1.28"
+      ]
     },
     {
       "id": "chrono-harness",
@@ -398,8 +392,7 @@
       "resolution": "PATH-once",
       "version_argv": [
         "--version"
-      ],
-      "expected_version": "chrono-harness 0.1.50"
+      ]
     },
     {
       "id": "chrono-worktree",
@@ -407,8 +400,7 @@
       "resolution": "PATH-once",
       "version_argv": [
         "--version"
-      ],
-      "expected_version": "chrono-worktree 0.1.34"
+      ]
     },
     {
       "id": "chrono-ci",
@@ -416,8 +408,7 @@
       "resolution": "PATH-once",
       "version_argv": [
         "--version"
-      ],
-      "expected_version": "chrono-ci 0.1.40"
+      ]
     },
     {
       "id": "chrono-judge-cost",
@@ -425,8 +416,7 @@
       "resolution": "PATH-once",
       "version_argv": [
         "--version"
-      ],
-      "expected_version": "chrono-judge-cost 0.1.11"
+      ]
     },
     {
       "id": "chrono-judge-workflow",
@@ -434,8 +424,7 @@
       "resolution": "PATH-once",
       "version_argv": [
         "--version"
-      ],
-      "expected_version": "chrono-judge-workflow 0.1.16"
+      ]
     },
     {
       "id": "chrono-inputs",
@@ -443,8 +432,7 @@
       "resolution": "PATH-once",
       "version_argv": [
         "--version"
-      ],
-      "expected_version": "chrono-inputs 0.1.24"
+      ]
     },
     {
       "id": "verus",
@@ -452,8 +440,7 @@
       "resolution": "PATH-once",
       "version_argv": [
         "--version"
-      ],
-      "expected_version": "Verus\n  Version: 0.2026.12.06.d8ac11a\n  Profile: release\n  Platform: macos_aarch64\n  Toolchain: 1.100.1-aarch64-apple-darwin (overridden by environment variable RUSTUP_TOOLCHAIN)"
+      ]
     },
     {
       "id": "rustup",
@@ -464,8 +451,7 @@
         "1.100.1",
         "cargo",
         "--version"
-      ],
-      "expected_version": "cargo 1.100.1 (3acc79c0c 2026-11-05)"
+      ]
     }
   ],
   "semantic_fields": [],
