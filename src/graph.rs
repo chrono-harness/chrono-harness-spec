@@ -359,6 +359,50 @@ mod tests {
     }
 
     #[test]
+    fn only_the_entry_index_selects_a_separate_provider_reader() {
+        let mut sample = Sample::new();
+        let mut default = Catalogs::open(&sample.dir, None, &[], &sample).unwrap();
+        default.load(REPO).unwrap();
+        assert!(!default.separate_provider_reader);
+        drop(default);
+        sample.documents.get_mut(REPO).unwrap()["provider_instructions"] =
+            json!("chrono-provider-instructions");
+        let mut invalid = Catalogs::open(&sample.dir, None, &[], &sample).unwrap();
+        assert!(invalid.load(REPO).unwrap_err().contains("expected schema"));
+        assert!(!invalid.separate_provider_reader);
+
+        let index = json!({"schema":1,"repositories":{REPO:SHA},"hosts":{REPO:"en"},
+            "provider_instructions":"chrono-provider-instructions"});
+        fs::write(sample.dir.join("sources.json"), index.to_string()).unwrap();
+        let explicit = Catalogs::open(&sample.dir, None, &[], &sample).unwrap();
+        assert!(explicit.separate_provider_reader);
+    }
+
+    #[test]
+    fn provider_reader_rejects_unlisted_programs_and_invalid_types_before_fetch() {
+        let sample = Sample::new();
+        for value in [
+            json!("unknown"),
+            json!("chrono-instructions"),
+            json!("/bin/chrono-provider-instructions"),
+            json!("./chrono-provider-instructions"),
+            json!("chrono-provider-instructions --version"),
+            json!(null),
+            json!(false),
+            json!(["chrono-provider-instructions"]),
+        ] {
+            let index = json!({"schema":1,"repositories":{REPO:SHA},"provider_instructions":value});
+            fs::write(sample.dir.join("sources.json"), index.to_string()).unwrap();
+            assert!(
+                matches!(Catalogs::open(&sample.dir, None, &[], &sample),
+                    Err(e) if e.contains("provider_instructions")),
+                "unexpected result for {value}"
+            );
+        }
+        assert!(sample.reads.lock().unwrap().is_empty());
+    }
+
+    #[test]
     fn an_external_pin_requires_a_product_name_with_an_alphanumeric_first_byte() {
         let sample = Sample::new();
         let repo = format!("{PREFIX}-wrong");

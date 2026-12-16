@@ -388,17 +388,20 @@ pub fn parse_catalog(
     Ok(doc)
 }
 
+pub(crate) const PROVIDER_READER: &str = "chrono-provider-instructions";
+
 pub struct Catalogs<'a> {
     pub(crate) folder: PathBuf,
     checkouts: Option<PathBuf>,
     candidates: BTreeMap<String, PathBuf>,
     pub pins: BTreeMap<String, String>,
     pub hosts: BTreeMap<String, String>,
+    pub(crate) separate_provider_reader: bool,
     loaded: BTreeMap<String, Value>,
     reader: &'a dyn FixedCatalogReader,
 }
 impl<'a> Catalogs<'a> {
-    // verus-boundary cc9ff2921cf034a97da75faa98c82f64759ef06f76adc0f064e4cd5bbe9b3231 Decodes the host locale map alongside the repository pins and the selected catalog overrides.
+    // verus-boundary 36da3613767cb274e5646b7a1eb602899f23b017c7486e9bdada561bb1c4f1e2 Decodes the entry's reader selection, host locales, repository pins and catalog overrides.
     pub fn open(
         folder: &Path,
         checkouts: Option<&Path>,
@@ -411,6 +414,12 @@ impl<'a> Catalogs<'a> {
         if doc["schema"].as_u64() != Some(1) {
             return Err("sources.json: expected schema 1".into());
         }
+        let reader_field = doc.get("provider_instructions");
+        let separate_provider_reader = policy::separate_provider_reader(
+            reader_field.is_some(),
+            reader_field.and_then(Value::as_str) == Some(PROVIDER_READER),
+        )
+        .ok_or_else(|| format!("sources.json: provider_instructions must be {PROVIDER_READER}"))?;
         let repos = doc["repositories"]
             .as_object()
             .ok_or("expected repositories in sources.json")?;
@@ -457,6 +466,7 @@ impl<'a> Catalogs<'a> {
             candidates: overrides,
             pins,
             hosts,
+            separate_provider_reader,
             loaded: BTreeMap::new(),
             reader,
         })

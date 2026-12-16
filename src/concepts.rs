@@ -35,10 +35,35 @@ fn fetch_snapshot(host: &dyn Host, repo: &str, commit: &str) -> Result<()> {
     Ok(())
 }
 
-// verus-boundary 93db1c842f824bd32bb380677c3ad13685bb0af1da20e69b674dd4402575231a Reads the indexed tree from Git and reconstructs only the declared guide inputs.
+// verus-boundary 3e6b0860977e0bfc3944c595547266772918229cca71f37df52a7277c3a56af8 Runs the selected fixed command with the indexed locale and decodes its embedded trace.
+fn provider_trace(host: &dyn Host, language: &str, separate_reader: bool) -> Result<Value> {
+    let locale = format!("CHRONO_INSTRUCTIONS_LOCALE={language}");
+    let reader = if separate_reader {
+        crate::catalog::PROVIDER_READER
+    } else {
+        "chrono-instructions"
+    };
+    let trace = host.call(
+        "env",
+        &[
+            &locale,
+            reader,
+            "rules",
+            "--host-root",
+            ".",
+            "--trace",
+            "--embedded",
+        ],
+        None,
+    )?;
+    unique_json(&trace)
+}
+
+// verus-boundary 51b1020308361e8abadbf6fe431faf51f4f6d0200a41b6645b051d89da20f895 Reads the indexed tree from Git and reconstructs only the declared guide inputs.
 fn provider_graph(
     checkout: Option<&Path>,
     language: &str,
+    separate_reader: bool,
     repo: &str,
     commit: &str,
     catalog: &Value,
@@ -108,21 +133,7 @@ fn provider_graph(
                 _ => return Err(format!("missing or unsupported {path}")),
             }
         }
-        let locale = format!("CHRONO_INSTRUCTIONS_LOCALE={language}");
-        let trace = Local(scratch.path()).call(
-            "env",
-            &[
-                &locale,
-                "chrono-instructions",
-                "rules",
-                "--host-root",
-                ".",
-                "--trace",
-                "--embedded",
-            ],
-            None,
-        )?;
-        let observed = unique_json(&trace)?;
+        let observed = provider_trace(&Local(scratch.path()), language, separate_reader)?;
         for (i, part) in ["selection", "guide"].into_iter().enumerate() {
             let path = field(&observed[part], "path")?;
             matched[i] = digests
@@ -756,7 +767,7 @@ fn registration_owner(opts: &Options) -> Option<&str> {
     Some(requirement.split_once('/')?.0)
 }
 
-// verus-boundary f0d715f4e1ab219d6510e750ad4f6ba280251610d063ab9c78ad0d9cc286cb24 Reads pinned source manifests and the registered resolver response, validating owner-qualified JSON endpoints.
+// verus-boundary d321c64050a25b33bde590eccad97f0eb4039aab1f1364379988d3ba8df74596 Reads pinned manifests and passes the entry's reader choice only to indexed external hosts.
 fn registered(catalogs: &mut Catalogs<'_>, owner: Option<&str>) -> Result<Snapshot> {
     let mut snapshot = Snapshot::default();
     let root = catalogs
@@ -768,6 +779,7 @@ fn registered(catalogs: &mut Catalogs<'_>, owner: Option<&str>) -> Result<Snapsh
         let revision = catalogs.pins.get(&repo).cloned();
         let selected = owner.is_none_or(|id| repo.strip_prefix(PREFIX) == Some(id));
         let locale = catalogs.hosts.get(&repo).filter(|_| selected).cloned();
+        let separate_reader = catalogs.separate_provider_reader;
         let checkout = catalogs.checkout(&repo);
         let local = Local(&root);
         let mut host_commit = None;
@@ -798,6 +810,7 @@ fn registered(catalogs: &mut Catalogs<'_>, owner: Option<&str>) -> Result<Snapsh
                     Some(provider_graph(
                         checkout.as_deref(),
                         &locale,
+                        separate_reader,
                         &repo,
                         revision.as_deref().ok_or("missing pin")?,
                         doc,
@@ -1407,6 +1420,60 @@ mod tests {
     }
     const REV: &str = "1111111111111111111111111111111111111111";
     struct Fixture(&'static str);
+    #[test]
+    fn provider_trace_keeps_locale_and_strict_flags_without_fallback() {
+        struct Reader<'a>(&'a str, &'a str, Result<Vec<u8>>);
+        impl Host for Reader<'_> {
+            fn call(&self, tool: &str, args: &[&str], input: Option<&Value>) -> Result<Vec<u8>> {
+                assert_eq!(tool, "env");
+                assert_eq!(
+                    args,
+                    [
+                        self.0,
+                        self.1,
+                        "rules",
+                        "--host-root",
+                        ".",
+                        "--trace",
+                        "--embedded",
+                    ]
+                );
+                assert!(input.is_none());
+                self.2.clone()
+            }
+        }
+        let default = Reader(
+            "CHRONO_INSTRUCTIONS_LOCALE=en",
+            "chrono-instructions",
+            Ok(br#"{"guide":{"state":"stale"}}"#.to_vec()),
+        );
+        assert_eq!(
+            provider_trace(&default, "en", false).unwrap()["guide"]["state"],
+            "stale"
+        );
+        let mut explicit = Reader(
+            "CHRONO_INSTRUCTIONS_LOCALE=zh-CN",
+            "chrono-provider-instructions",
+            Ok(br#"{"guide":{"state":"current"}}"#.to_vec()),
+        );
+        assert_eq!(
+            provider_trace(&explicit, "zh-CN", true).unwrap()["guide"]["state"],
+            "current"
+        );
+        explicit.2 = Ok(b"invalid".to_vec());
+        assert!(provider_trace(&explicit, "zh-CN", true).is_err());
+        for message in [
+            "exit status 127: reader missing",
+            "exit status 2: guide is not current",
+        ] {
+            explicit.2 = Err(message.into());
+            assert_eq!(
+                provider_trace(&explicit, "zh-CN", true).unwrap_err(),
+                message
+            );
+        }
+    }
+
     #[test]
     fn fetch_only_the_indexed_commit_and_propagate_failure() {
         struct Git(std::cell::Cell<usize>);

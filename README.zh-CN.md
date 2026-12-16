@@ -14,4 +14,6 @@
 
 `check --candidate PRODUCT FILE` 用于代入尚未合入的目录，多个改动可重复给出该参数。`--checkouts DIR` 从 DIR/<产品> 的固定 Git 对象读取外部目录。默认通过 HTTPS 读取固定目录。发行查询使用已经登录的 GitHub CLI。查询成功退出 0，输入错误、缺证或外部命令失败退出 2，具体原因进入 stderr。[产品规范](spec/catalog.json)
 
+固定外部宿主采用另一版规则时，入口仓可将该版本以 `chrono-provider-instructions` 安装到 PATH，在 `spec/sources.json` 顶层填写 `"provider_instructions": "chrono-provider-instructions"`。只接受这一显式值。入口始终使用 `chrono-instructions`，外部宿主缺省也用它。所选工具缺失或执行失败时保留缺口，绑定检查失败。
+
 [条款格式与固定索引](docs/catalog.md) · [发行登记与缺证](docs/versions.md)
