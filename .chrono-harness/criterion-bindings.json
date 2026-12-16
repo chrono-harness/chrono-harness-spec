@@ -29,6 +29,8 @@
   {"requirement":"spec/concept-graph","criterion":"08d88250fba4e07297317fcb72c53942a1f456dd","kind":"proof","path":"src/catalog_policy.rs","owner":"spec"},
   {"requirement":"spec/concept-graph","criterion":"08d88250fba4e07297317fcb72c53942a1f456dd","kind":"document","path":"docs/catalog.md","owner":"host"},
   {"requirement":"spec/concept-graph","criterion":"08d88250fba4e07297317fcb72c53942a1f456dd","kind":"rule","rule":"registry.explicit","repository":"chrono-harness/chrono-harness-instructions","sha256":"6303b139499ed38c05faf92e6fc0d639508e92f536be70dd6f087c1ec6a22bff"},
+  {"requirement":"spec/concept-graph","criterion":"b1e10a34fc2e8bf5de53b4832872536f972be857","kind":"source","path":"src/catalog.rs","owner":"spec"},
+  {"requirement":"spec/concept-graph","criterion":"b1e10a34fc2e8bf5de53b4832872536f972be857","kind":"test","path":"src/graph.rs","owner":"spec"},
   {"requirement":"spec/concept-graph","criterion":"b1e10a34fc2e8bf5de53b4832872536f972be857","kind":"source","path":"src/concepts.rs","owner":"spec"},
   {"requirement":"spec/concept-graph","criterion":"b1e10a34fc2e8bf5de53b4832872536f972be857","kind":"test","path":"src/concepts.rs","owner":"spec"},
   {"requirement":"spec/concept-graph","criterion":"b1e10a34fc2e8bf5de53b4832872536f972be857","kind":"proof","path":"src/catalog_policy.rs","owner":"spec"},

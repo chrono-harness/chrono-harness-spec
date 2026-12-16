@@ -3,6 +3,23 @@
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
+/// Only an omitted index field may select the default reader.
+#[cfg_attr(verus_keep_ghost, verus_spec(result =>
+    ensures
+        (result == Some(false)) == !explicit,
+        (result == Some(true)) == (explicit && recognized),
+        result.is_none() == (explicit && !recognized)
+))]
+pub fn separate_provider_reader(explicit: bool, recognized: bool) -> Option<bool> {
+    if !explicit {
+        Some(false)
+    } else if recognized {
+        Some(true)
+    } else {
+        None
+    }
+}
+
 /// An observed host may only attach to its own immutable source and revision.
 #[cfg_attr(verus_keep_ghost, verus_spec(result =>
     ensures result == (same_owner && same_revision && same_catalog && same_selection && same_guide)

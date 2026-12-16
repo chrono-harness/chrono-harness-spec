@@ -6,6 +6,8 @@ Build the executable with `cargo build --release --locked`. Run it in a checkout
 
 For an index with registered hosts, `check` also validates the committed entry and pinned hosts with `chrono-judge-registration` and `chrono-instructions`. Missing coverage or stale bindings cause exit 2. A proposed catalog supplied via `--candidate` checks catalog dependencies only.
 
+When pinned hosts use a different rule version, the entry can install that version as `chrono-provider-instructions` on PATH and set `"provider_instructions": "chrono-provider-instructions"` at the top level of `spec/sources.json`. This is the only accepted explicit value. The entry always uses `chrono-instructions`. External hosts use it by default. A missing or failing selected reader leaves a gap and fails the binding check.
+
 ```sh
 chrono-spec list
 chrono-spec show pr/run-watch --format text
