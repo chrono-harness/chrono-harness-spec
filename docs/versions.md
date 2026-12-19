@@ -1,28 +1,34 @@
-# 从产品规格查询发行版本
+<a id="从产品规格查询发行版本"></a>
+# Find releases for a requirement
 
-在组织入口仓运行以下命令。chrono-spec 读取固定的产品目录，GitHub CLI 使用现有账号读取公开 Release、标签和 Git 对象。
+[简体中文](versions.zh-CN.md) · [Catalog protocol](catalog.md) · [Command guide](../README.md)
+
+Run these commands in the entry repository. Chrono-spec reads pinned product catalogs and uses the authenticated GitHub CLI to read public releases, tags and Git objects.
 
 ```sh
 mise exec -- chrono-spec release pr v0.1.22
 mise exec -- chrono-spec versions pr/run-watch
 ```
 
-第一条返回该版本登记的变化、实际提交与证据链接。第二条查找某条规格的新增、修订、修复及移除记录，分别列出计划和已经发布的变化。结果中的标签是发生变化的点，后继版本的适用范围还需核对后续修订、退役和下游使用情况。输入使用完整的 `vMAJOR.MINOR.PATCH` 标签，可附 SemVer 预发行或构建标识。
+The first query returns registered changes, the actual commit and evidence links. The second finds additions, changes, fixes and removals for one ID, separating plans from published changes. A tag marks a change point. Check subsequent revisions, retirement and consumer use before applying it to a later version. Supply a full `vMAJOR.MINOR.PATCH` tag with optional SemVer prerelease or build identifiers.
 
-反查以产品仓在 GitHub 公开的全部 SemVer Release 为范围。命令按页读取发行清单，按批解析标签提交，再读取各提交的 `spec/catalog.json`。多个标签指向同一提交或目录内容时复用读取结果。这样产品独立发布的新版本、新需求 ID 都可以在入口仓下次更新索引前查到。入口仓固定的目录补充尚在计划中的版本与迁移前的历史凭证。`releases_without_catalog` 表示有多少个公开版本的源码提交缺少目录，这些版本的覆盖情况仅能从具名补录核实。若历史目录违反规格协议，`unverified_releases` 逐条列出受影响的公开标签、源码提交及原始错误，`changes` 为空。其他版本和当前目录中的声明仍可查询。单独查询该无效版本时返回原始错误并退出 2。
+Reverse lookup pages through all public SemVer releases of the owner, resolves tag commits in batches and reads each commit’s `spec/catalog.json`. It reuses results for shared commits or catalog content. This exposes independent releases and new IDs before the next index update. The pinned catalog adds plans and historical evidence from before migration.
 
-例如，`pr/run-watch` 的修复落在 v0.1.22，源码提交为 `71714ad17d32301e0ca1f5cb3f59acbf5258fad2`。原 `workflow_run` 在 macOS arm64 用 v0.1.21 读取时返回 unknown、退出 2，同输入用 v0.1.22 读取时返回 passed、退出 0。example 的两平台作业另有对 push 和 pull_request 的验收记录。[版本及采用证据](https://github.com/chrono-harness/chrono-harness-main/issues/85#issuecomment-7282234294)
+`releases_without_catalog` counts public source commits without a catalog. Only named historical records can establish coverage there. Invalid historical catalogs appear in `unverified_releases` with tag, source commit, original error and empty `changes`. Other versions and current declarations remain available. Querying the invalid release directly returns the original error and exits 2.
 
-## 维护一项变更
+For example, the `pr/run-watch` fix shipped at v0.1.22 in `71714ad17d32301e0ca1f5cb3f59acbf5258fad2`. On macOS arm64, v0.1.21 read the original `workflow_run` as unknown and exited 2. With the same input, v0.1.22 returned passed and exited 0. The example repository also checked push and pull_request jobs on both platforms. See [release and adoption evidence](https://github.com/chrono-harness/chrono-harness-main/issues/85#issuecomment-7282234294).
 
-1. 在负责仓的 `spec/catalog.json` 中更新对应需求，保留其 ID。确定计划版本时，在 `deliveries` 登记一行。目标版本取自该产品的版本计划。公共接口兼容性与版本选择遵循 host-release 的 `host-release/version-policy` 条款。[负责事项](https://github.com/chrono-harness/chrono-harness-host-release/issues/149)
-2. 每行包含 `requirement`、`tag`、`change`、`state`、`evidence`。其中 `change` 可取 `added`、`changed`、`fixed` 或 `removed`。`planned` 表示计划，`evidence` 可以是空数组。实现和行为验证具备后，在产品的变更 PR 中改成 `ready`，附可复核的 HTTPS 原件。保留以前版本的交付行，以便从需求反查变更历史。
-3. 发布按负责仓已有流程执行。读取指定的正式版或预览版时，命令先核对 GitHub Release 的标签、预发行标记和公开状态，再沿标签解析具体 Git 提交，读取该提交的规格目录。只有已发布提交里的 `ready` 行进入 `changes`。计划目标 `v1.2.0` 可以出现在同版本核心的自动预览中，每一个预览都需要实际发布，且自身提交中存在该就绪记录。
-4. 发行后可从负责 Issue 追加采用证据，写明下游仓、实际提交、平台和行为。原件的 URL 随交付行返回，读者可从原运行核对适用范围。发布者保留原标签和历史证据，修复或移除功能沿用同一需求 ID 登记新版本。
+<a id="维护一项变更"></a>
+## Record a change
 
-移除现役条款时，从 `requirements` 删除该项，在 `ready` 的 `removed` 行填写 `definition_commit`。其值是本产品曾在 `spec/catalog.json` 的 `requirements` 中定义该 ID 的完整 Git 提交。查询器读取那个提交，核对仓库和 ID，再接纳该能力保留的交付行。迁移前的 `historical` 移除行也可填写这个字段；其原有的 `source_commit` 仍指向发生移除的发行提交。开发者可用 `check` 检出遗留的依赖，用 `versions 产品/能力` 查找已移除能力的交付和证据。
+1. Update the owner’s `spec/catalog.json` and its Chinese translation. Keep the requirement ID. Once a target is known, add a row to `deliveries` using the product’s plan. Apply [host-release/version-policy](https://github.com/chrono-harness/chrono-harness-host-release/issues/149) for compatibility and version choice.
+2. Include `requirement`, `tag`, `change`, `state` and `evidence`. Choose added, changed, fixed or removed for change. A planned row can have empty evidence. Once implementation and behavior checks are available, set ready in the product PR and attach verifiable HTTPS originals. Retain prior rows for reverse lookup.
+3. Follow the owner’s release process. The reader verifies tag, prerelease flag and public status, resolves the Git commit and reads its catalog. Only ready rows from a published commit enter changes. A planned v1.2.0 can appear in automatic previews with the same core version. Each preview must be published and contain that ready row in its own commit.
+4. Add downstream repository, commit, platform and behavior evidence to the owner issue. Delivery rows return original URLs so readers can verify scope. Preserve tags and historical evidence. Record fixes or removals at a new version under the same requirement ID.
 
-例如，下面是原产品 v0.1.22 的历史交付行。目标仓由同一目录的 `repository` 指定。
+When removing an active requirement, delete it from requirements and add `definition_commit` to its ready removed row. Use the full commit where this product previously defined the ID in its catalog. The reader verifies repository and ID there before accepting retained history. Historical removals may also supply that field. Their `source_commit` still points to the removal release. Use `check` to find lingering dependencies and `versions PRODUCT/CAPABILITY` to find retained delivery evidence.
+
+This historical example records v0.1.22. The same catalog’s repository field identifies the target.
 
 ```json
 {
@@ -37,23 +43,25 @@ mise exec -- chrono-spec versions pr/run-watch
 }
 ```
 
-## 宿主实际用了哪个发行物
+<a id="宿主实际用了哪个发行物"></a>
+## Verify what the host ran
 
-先从标签提交的目录获得完整条件 ID。运行方从已核实的宿主运行取得候选提交和原始 check.json，从公开 Release 取得相应平台的原始可执行文件。运行方负责认证宿主和报告来源。
+Get the full criterion ID from the tag commit’s catalog. Authenticate the host and report source. Obtain the candidate commit and original check.json from the verified host run and the original platform executable from the public release.
 
 ```sh
 chrono-spec adoption --criterion "$ID" --tag "$TAG" --asset "$NAME" --received "$BINARY" --host-commit "$CANDIDATE" --report "$REPORT"
 ```
 
-默认核对 Runner，加 `--operation ID` 核对唯一执行的操作进程。加 `--reverse` 从宿主入口读回条款。工具读取精确标签的目录，核对条款所属提交、公开资产 SHA-256、实收字节、执行摘要和宿主候选。adopted 只说明实际使用过该资产，不表示执行成功或证明每个条件都在本次覆盖。mismatch 给出冲突字段。缺原件、缺少执行回执或只有声明时保留 unknown。回退时用旧标签、旧资产和对应运行回执重新核对。API 和输入格式错误退出 2，成功输出查询结果退出 0。
+By default this checks Runner. Select one uniquely executed operation process with `--operation ID`. Use `--reverse` to trace from the host entry back to the requirement. The query checks the exact tag catalog, criterion commit, public asset SHA-256, received bytes, execution digest and host candidate. An adopted result establishes use only. Check execution success and individual criterion coverage separately. A mismatch lists conflicting fields. Missing originals, missing execution receipts or declarations alone leave use unknown. For rollback, repeat with the earlier tag, asset and corresponding receipts. API and input errors exit 2. Successful queries exit 0.
 
-## 如何解释缺证
+<a id="如何解释缺证"></a>
+## Interpret gaps
 
-| GitHub 与目录中可核对的输入 | 输出 |
+| Available evidence | Result |
 | --- | --- |
-| 读取到公开正式版或预览版，并且提交中有规格目录 | `publication=stable` 或 `preview`，`coverage=tag-catalog`，列出该提交登记的变化 |
-| 公开发行的提交早于目录迁移 | 精确标签、提交和原始证据相符的补录得到 `historical-records`，缺少补录时 `coverage=unknown` |
-| 仅有草稿或可见的计划行 | 返回草稿或未知的发布状态，以及计划声明 |
-| Release 与标签提交冲突、Release 的预发行标记错误、API 无权限或读取出错 | 退出 2，保留出错的对象与原因 |
+| Public stable or preview release with a catalog at its commit | `publication=stable` or `preview`, `coverage=tag-catalog` and changes registered at that commit |
+| Public commit predates migration | Exact tag, commit and original evidence yield `historical-records`. Missing records yield `coverage=unknown`. |
+| Only a draft or visible plan | Draft or unknown publication state and planned declarations |
+| Release and tag conflict, wrong prerelease flag, denied API access or read error | Exit 2 with the object and cause |
 
-查询正式版和预览版会分别获得其原始 Release。迁移前的 `historical` 行只适用于它指名的精确标签；要追踪另一个历史版本，可单独登记该版本的原件。新版本直接从标签提交读目录，`ready` 行无需填写该提交自身的哈希值。
+Stable and preview queries each read their own release. A historical row applies only to its exact tag. Register separate originals for another old version. New versions read the tag commit’s catalog directly. A ready row needs no self-referential commit hash.

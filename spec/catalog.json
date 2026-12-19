@@ -4,96 +4,96 @@
   "requirements": [
     {
       "id": "spec/catalog-queries",
-      "title": "查询固定目录与能力图",
-      "behavior": "组件作者从入口仓的固定索引读取各产品的能力、验收、前置及反向影响，验证拟议目录。",
+      "title": "Query pinned catalogs and capability graphs",
+      "behavior": "Component authors use the entry repository’s pinned index to inspect capabilities, acceptance criteria, prerequisites and downstream impact across products and to check proposed catalogs.",
       "acceptance": [
-        "list、show、needs、impact、check 支持固定外部目录、离线检出及候选目录，输出可定位负责仓和预期行为。",
-        "拒绝重复键、错误归属、缺失依赖及环。部分查询只读取所需输入，全图按固定索引求值。"
+        "list, show, needs, impact and check support pinned external catalogs, offline checkouts and proposed catalogs. Results identify the owner repository and expected behavior.",
+        "Reject duplicate keys, incorrect ownership, missing dependencies and cycles. Partial queries read only the inputs they need. Full graph evaluation follows the pinned index."
       ],
       "requires": [],
       "evidence": ["https://github.com/chrono-harness/chrono-harness-spec/issues/2"]
     },
     {
       "id": "spec/concept-graph",
-      "title": "按固定身份查询跨仓概念与证据路径",
-      "behavior": "graph 按固定索引读取产品条款和验收，从入口仓的实际登记、规则选择和受管块装配宿主关系，输出端点、来源和查询缺口。入口可为固定外部宿主选择独立的规则读取器，缺省共用入口工具，指定后读取失败保留缺口。",
+      "title": "Trace concepts and evidence across repositories by fixed identity",
+      "behavior": "graph reads requirements and acceptance criteria from the pinned index. It derives host relationships from actual registrations, rule selections and managed blocks and reports endpoints, sources and gaps. The entry repository can select a separate rule reader for pinned external hosts. The default is the entry tool. A failed read with the selected tool leaves a gap.",
       "acceptance": [
-        "已登记宿主从唯一的规则、文件、条件或需求起查无需另传片段。歧义显示候选，错版本、受管块漂移或读取失败保留缺口和独立路径。",
-        "按索引里 hosts 登记的语言和 repositories 的同一个提交读取外部宿主。在线与本地固定对象一致，宿主短名和其他仓限定名分别解析。",
-        "重排条件不交换身份，跨版本、阶段和实例不混淆。无版本绑定、重复身份、非法关系和未知必要端点报告错误。",
-        "正向、反向、关系过滤和互引查询返回确定路径。反查保留原方向，证据引用不自动构成采信。",
-        "来源不可读时缺口可见，独立路径仍可读。相同输入在离线检出中得到相同关系。"
+        "For registered hosts, a unique rule, file, criterion or requirement needs no extra fragment. Ambiguous names list candidates. Version mismatch, managed block drift and read failures expose gaps while preserving independent paths.",
+        "Read each external host in the language registered in hosts at the same commit selected by repositories. Online and local reads use the same pinned objects. Resolve host short names separately from names qualified by another repository.",
+        "Reordering criteria preserves their identities. Keep versions, stages and instances distinct. Report unbound versions, duplicate identities, invalid relations and unknown required endpoints.",
+        "Forward, reverse, relation-filtered and cross-reference queries return deterministic paths. Reverse lookup preserves edge direction. Citing evidence does not imply reliance.",
+        "Expose unreadable sources as gaps and keep independent paths readable. Offline checkouts produce the same relationships for the same inputs."
       ],
       "requires": ["spec/catalog-queries"],
       "evidence": ["https://github.com/chrono-harness/chrono-harness-spec/issues/24", "https://github.com/chrono-harness/chrono-harness-spec/issues/25", "https://github.com/chrono-harness/chrono-harness-spec/issues/90"]
     },
     {
       "id": "spec/wait-order",
-      "title": "解释实际等待的顺序与互锁",
-      "behavior": "plan 从真实端点预测测试和下游，按实际计划中的 waits 排序，解释不能执行的分支并比对原始操作回执。",
+      "title": "Explain execution order and deadlocks",
+      "behavior": "plan predicts tests and downstream impact from actual endpoints, orders operations by waits in the real plan, explains blocked branches and compares original operation receipts.",
       "acceptance": [
-        "按报告绑定候选、基线、平台配置和计划。选测不同、缺操作或违反前驱时报告差异，匹配不改变原判官状态。",
-        "跨阶段真环、自环和相互等待均返回闭合见证及来源，保留独立操作顺序。",
-        "已具备工具、文档互引和反查不新增等待。缺少操作身份时拒绝生成顺序。"
+        "Bind the candidate, baseline, platform configuration and plan to the report. Report differences in selected tests, missing operations and predecessor violations. A match leaves the original judge result unchanged.",
+        "For cross-stage cycles, self-loops and mutual waits, return a closed path with sources and retain the order of independent operations.",
+        "Available tools, documentation cross-references and reverse lookups add no waits. Reject ordering when operation identities are missing."
       ],
       "requires": ["spec/concept-graph"],
       "evidence": ["https://github.com/chrono-harness/chrono-harness-spec/issues/26"]
     },
     {
       "id": "spec/trace-report",
-      "title": "追到原始运行报告及其输入",
-      "behavior": "trace 根据负责仓的固定条件登记和运行身份读取原件，按输入或失败反查操作、判定和使用方。可独立复核两个归档。",
+      "title": "Trace results to original run reports and inputs",
+      "behavior": "trace reads originals by the owner’s pinned criterion bindings and run identity. It maps inputs or failures back to operations, verdicts and consumers and supports independent comparison of two archives.",
       "acceptance": [
-        "列明汇总与生产尝试、清单、报告路径和实收摘要，区分收集状态与实际判定。",
-        "错候选、错误输入、重复条目和缺原件不能证明一致。不同字节指出首次差异。",
-        "按固定的源文件绑定解析运行合同。缺证、冲突和未知合同保留范围，进程声明和写入均不单独证明读取。"
+        "Show collection and production attempts, manifests, report paths and received digests. Distinguish collection status from the actual verdict.",
+        "A wrong candidate, wrong input, duplicate entry or missing original cannot establish agreement. Locate the first differing byte.",
+        "Resolve run contracts from pinned source bindings. Preserve the scope of gaps, conflicts and unknown contracts. Neither a process declaration nor a write alone proves a read."
       ],
       "requires": ["spec/concept-graph", "ci/collect-original-reports"],
       "evidence": ["https://github.com/chrono-harness/chrono-harness-spec/issues/27", "https://github.com/chrono-harness/chrono-harness-spec/issues/50"]
     },
     {
       "id": "spec/claim-assessment",
-      "title": "按使用目的核对依据与反证",
-      "behavior": "assess 根据接收方政策和已认证的观测记录，在固定时点给出命题状态、完整依据、缺失前提及模拟撤销的影响。",
+      "title": "Evaluate evidence and counterevidence for a purpose",
+      "behavior": "assess uses receiver policy and authenticated observations at a fixed time to report claim status, complete supporting paths, missing premises and the impact of simulated withdrawal.",
       "acceptance": [
-        "支持或反驳必须适用于同一来源权限、对象、版本和用途。缺失前提、冲突、无效来源和循环推导不能放行。",
-        "撤销保留独立替代，丢失反证不能解除冲突，更正须明确对应同一来源和原记录。",
-        "撤回后的受影响命题与同一输入完整重算一致，未变化分支可复用已有结果。",
-        "按接收方指定的命题和用途从运行或采用原件取得证据。错对象、错版本、过期和原件不可用均不能形成肯定依据。"
+        "Support and rebuttal must match source authority, subject, revision and purpose. Missing premises, conflicts, invalid sources and circular derivations cannot authorize action.",
+        "Withdrawal preserves independent alternatives. Losing counterevidence cannot resolve a conflict. Corrections must explicitly identify the same source and original record.",
+        "Affected claims after withdrawal match full recomputation on the same inputs. Unchanged branches can reuse earlier results.",
+        "Read run or adoption originals for the claim and purpose specified by the receiver. Mismatched subjects or revisions, expired records and unavailable originals cannot support a positive result."
       ],
       "requires": ["spec/concept-graph"],
       "evidence": ["https://github.com/chrono-harness/chrono-harness-spec/issues/28", "https://github.com/chrono-harness/chrono-harness-spec/issues/29", "https://github.com/chrono-harness/chrono-harness-spec/issues/51"]
     },
     {
       "id": "spec/decision-window",
-      "title": "判定继续调查是否影响允许行动",
-      "behavior": "decide 对用户声明的有限联合情形和已满足的硬前提，比较首选行动，返回停止、取证或保留未决。",
+      "title": "Determine whether more investigation affects permitted actions",
+      "behavior": "decide compares preferred actions across the user’s finite joint scenarios and satisfied hard prerequisites, then recommends stopping, collecting evidence or leaving the decision open.",
       "acceptance": [
-        "允许全部情形一致才能停止，不完整范围及预算耗尽不能授权缺少证据的行动。",
-        "当首选不同，返回能区分行动的一对情形。按相同工作量的剩余预算选择可取得的最低已知成本事实。",
-        "可从有权宿主的有限规则展开联合事实，从判官窗口取得真实成本。缺失范围、首选分歧、预算耗尽和风险越界不能放行。"
+        "Stop only when all allowed scenarios agree. Incomplete coverage and exhausted budgets cannot authorize an action that lacks evidence.",
+        "When preferences differ, return two scenarios that distinguish the actions. Choose the obtainable fact with the lowest known cost within the remaining budget for the same workload.",
+        "Expand joint facts from an authoritative host’s finite rules and use measured costs from the judge window. Missing coverage, conflicting preferences, exhausted budgets and excessive risk prevent authorization."
       ],
       "requires": ["spec/claim-assessment"],
       "evidence": ["https://github.com/chrono-harness/chrono-harness-spec/issues/30", "https://github.com/chrono-harness/chrono-harness-spec/issues/52"]
     },
     {
       "id": "spec/adoption",
-      "title": "核对公开版本与实收及运行身份",
-      "behavior": "adoption 连接固定发行条件、标签提交、平台资产及实际宿主回执。",
+      "title": "Match public releases to received bytes and actual execution",
+      "behavior": "adoption connects pinned release criteria, tag commits, platform assets and actual host receipts.",
       "acceptance": [
-        "标签务必指向该条件所在的提交，实收文件、公开摘要和程序执行回执一致才确认使用。",
-        "反查和回退保留原版本与实际入口。缺少原件保留未知，错绑指出冲突。"
+        "The tag must point to the commit containing the criterion. Confirm use only when the received file, public digest and execution receipt agree.",
+        "Reverse lookup and rollback preserve the original version and actual entry point. Missing originals leave use unknown. Incorrect bindings expose conflicts."
       ],
       "requires": ["spec/release-queries", "spec/concept-graph"],
       "evidence": ["https://github.com/chrono-harness/chrono-harness-spec/issues/33"]
     },
     {
       "id": "spec/release-queries",
-      "title": "从公开发行追溯产品的实际变更",
-      "behavior": "release 按固定标签查询，versions 从具体能力反查正式版、预览及有依据的历史记录。",
+      "title": "Trace actual product changes from public releases",
+      "behavior": "release looks up a fixed tag. versions traces a capability to stable releases, previews and supported historical records.",
       "acceptance": [
-        "校验发布状态、标签对象、提交及目录内容，区分已交付、计划、历史缺证和无效目录。",
-        "相同目录对象复用已绑定的内容；变化的标签或对象须有与之匹配的依据。"
+        "Validate publication status, tag objects, commits and catalog contents. Distinguish delivered changes, plans, historical gaps and invalid catalogs.",
+        "Reuse bound content for the same catalog object. Changed tags or objects require matching evidence."
       ],
       "requires": ["spec/catalog-queries", "host-release/version-policy"],
       "evidence": ["https://github.com/chrono-harness/chrono-harness-spec/issues/3"]

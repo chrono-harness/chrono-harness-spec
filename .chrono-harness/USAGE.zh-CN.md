@@ -1,0 +1,27 @@
+# 项目工具指南
+
+[English](USAGE.md) · [命令指南](../README.zh-CN.md) · [安装脚本验证](verification/README.zh-CN.md) · [中文规则原文](https://github.com/chrono-harness/chrono-harness-instructions/blob/8ca5c8c09a47aeececce1a963678d4263520e0eb/rules.json)
+
+## 准备 dev 开发环境
+
+从[项目入口](https://github.com/chrono-harness/chrono-harness-main)查找组件、仓库和示例。安装从 origin 绑定仓库和默认分支。本仓选择 `cache`, `ci`, `diagnostics`, `distribution`, `harness`, `host-bootstrap`, `host-release`, `inputs`, `instructions`, `judge-ci`, `judge-cost`, `judge-filemap`, `judge-mixed`, `judge-projects`, `registration`, `judge-routes`, `judge-workflow`, `pr`, `test-git`, `worktree`, `verus`。
+
+首次检出运行 `mise trust` 和 `mise run harness-setup`。默认选择 stable，[固定配方](../.config/mise/conf.d/chrono-harness.toml)列出固定版本。Copier 的 `tool_versions` 可分别选择 stable、preview 或精确标签。临时使用预览版时运行 `CHRONO_TOOL_CHANNEL=preview mise run harness-setup`，也可换为 stable 或精确 v 标签。再次普通安装恢复保存的选择。CI 在分支、标签和分离 HEAD 上均通过 `sh .chrono-harness/install-tools.sh` 使用相同设置。
+
+## 验证候选
+
+在登记的任务工作树提交候选后运行 `mise exec -- chrono-harness check`，从报告核对所选证明和测试。向 `dev` 提交 PR，必需检查为 `check`。[贡献约定](https://github.com/chrono-harness/chrono-harness-instructions/blob/dev/docs/contributing.md)
+
+运行 `mise run harness-setup` 刷新根指南。在 `.chrono-harness/rules.json` 中用 `all` 全选并可用 `exclude` 排除个别项，用 `only` 和 `include` 指定清单，或用 `off` 关闭继承。
+
+运行 `mise exec -- chrono-pr pr-reminders` 查询本地提醒，用 `mise exec -- chrono-pr pr-status --pr NUMBER --head-sha SHA` 查询 GitHub。
+
+## 切换语言
+
+在干净的检出中执行以下命令，选择英文或简体中文。生成文件和模板答案一起提交。
+
+```sh
+uvx --from copier==9.19.1 copier update --vcs-ref :current: --answers-file .chrono-harness/template-answers.yml --skip-answered --ask language
+```
+
+[模板接入、文件登记、Verus 和依赖更新](TEMPLATE.zh-CN.md)
