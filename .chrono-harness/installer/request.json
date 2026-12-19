@@ -20,7 +20,7 @@
 {"command": "chrono-pr", "repository": "chrono-harness/chrono-harness-pr", "selector": "v0.1.35"},
 {"command": "chrono-test-git", "repository": "chrono-harness/chrono-harness-test-git", "selector": "stable"},
 {"command": "chrono-test-git-profile", "repository": "chrono-harness/chrono-harness-test-git", "selector": "stable"},
-{"command": "chrono-worktree", "repository": "chrono-harness/chrono-harness-worktree", "selector": "v0.1.34"}
+{"command": "chrono-worktree", "repository": "chrono-harness/chrono-harness-worktree", "selector": "v0.1.36"}
 ],
   "selection": "receipt",
   "bind_registered": false,
