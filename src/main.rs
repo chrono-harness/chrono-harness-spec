@@ -88,7 +88,7 @@ enum Format {
     Text,
 }
 
-// verus-boundary 3ca10b1c7ee3481d0e1acaf0cf707c71ddcc94e15310009b0060b41e5dcbd41a Renders an already validated catalog row as the public text format.
+// verus-boundary 27abaf5e39fa92fae8eacd71be17f79790b7f0a906258d03418f3d4da41c5bb5 Renders an already validated catalog row as the public text format.
 fn show_text(result: &Value) -> String {
     let row = &result["requirement"];
     let string = |key: &str| row[key].as_str().unwrap_or_default();
