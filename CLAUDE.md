@@ -1,19 +1,16 @@
 # Project guide
 
+[简体中文](.chrono-harness/USAGE.zh-CN.md) · [中文规则原文](https://github.com/chrono-harness/chrono-harness-instructions/blob/8ca5c8c09a47aeececce1a963678d4263520e0eb/rules.json)
+
 See the [Chrono Harness project index](https://github.com/chrono-harness/chrono-harness-main) for component documentation, repositories and examples.
 
 See the [usage guide](.chrono-harness/USAGE.md) for branches, installation and tool commands.
 
-
-
 [Rust + Verus](.chrono-harness/TEMPLATE.md#rust-verus) · [简体中文](.chrono-harness/TEMPLATE.zh-CN.md#rust-verus)
-
-
-
 
 ## Shared instructions
 
-Select rules in `.chrono-harness/rules.json` and add project instructions outside the generated block. See the [attribution](docs/licenses/methodology-attribution.md) and [Apache license](docs/licenses/trureturing-Apache-2.0.txt).
+Select rules in `.chrono-harness/rules.json` and add project instructions outside the generated block. See the [attribution](.chrono-harness/licenses/methodology-attribution.md) and [Apache license](.chrono-harness/licenses/trureturing-Apache-2.0.txt).
 
 <!-- chrono-instructions:begin -->
 Generated from registered rules. Edit sources and regenerate, not this file alone. Generation proves neither compliance nor executed checks.
@@ -216,7 +213,6 @@ Never commit compiled binaries to a Git repository. This includes executables wi
 
 Clean promptly and preserve work. Use the host’s registered lifecycle entry to protect consumption, join all owned/background jobs, verify completion/landing and hand off. Adopted and verified automatic recovery/cleanup paths should promptly expire and reclaim reproducible temporary output once retention conditions are met and consumers finish, including after interrupted sessions; do not rely only on remembering finish. Cache disposal never claims completion. Before deletion, check actual ownership, active use, required consumers and retention conditions; protect source, unretained unique work/commits and still-needed evidence. Keep original failure evidence until debugging/acceptance obligations finish, not forever by default. Ordinary TTL retention is allowed after eligibility and active-use checks are declared; age, directory names or idle time alone prove no arbitrary file disposable. Host context and the lifecycle owner define operations, compatible rollout and recovery limits.
 <!-- chrono-instructions:end -->
-
 
 ## Project instructions
 
