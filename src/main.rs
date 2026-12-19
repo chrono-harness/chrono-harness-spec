@@ -15,7 +15,11 @@ mod releases;
 mod trace;
 
 #[derive(Parser)]
-#[command(version, about = "Query the fixed Chrono Harness product catalogs")]
+#[command(
+    version,
+    about = "Query the fixed Chrono Harness product catalogs",
+    after_help = "中文命令与排错指南 https://github.com/chrono-harness/chrono-harness-spec/blob/dev/README.zh-CN.md"
+)]
 struct Cli {
     /// Directory containing the entry repository's sources.json and catalog.json.
     #[arg(long, default_value = "spec")]
@@ -97,7 +101,7 @@ fn show_text(result: &Value) -> String {
             .collect::<Vec<_>>()
     };
     let mut text = format!(
-        "{} ({})\n\n{}\n\n验收条件",
+        "{} ({})\n\n{}\n\nAcceptance criteria",
         string("title"),
         string("id"),
         string("behavior")
@@ -112,12 +116,12 @@ fn show_text(result: &Value) -> String {
     }
     let requires = strings("requires");
     if !requires.is_empty() {
-        text.push_str("\n\n前置能力  ");
+        text.push_str("\n\nPrerequisites  ");
         text.push_str(&requires.join(", "));
     }
     let evidence = strings("evidence");
     if !evidence.is_empty() {
-        text.push_str("\n\n证据\n");
+        text.push_str("\n\nEvidence\n");
         text.push_str(&evidence.join("\n"));
     }
     text
@@ -245,7 +249,7 @@ mod tests {
         let result = json!({"requirement":{"id":"a/b","title":"标题","behavior":"行为","acceptance":["甲","乙"],"details":"细节","requires":["c/d"],"evidence":["https://example.org"]}});
         assert_eq!(
             show_text(&result),
-            "标题 (a/b)\n\n行为\n\n验收条件\n- 甲\n- 乙\n\n细节\n\n前置能力  c/d\n\n证据\nhttps://example.org"
+            "标题 (a/b)\n\n行为\n\nAcceptance criteria\n- 甲\n- 乙\n\n细节\n\nPrerequisites  c/d\n\nEvidence\nhttps://example.org"
         );
     }
 }
