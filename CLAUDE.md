@@ -1,6 +1,6 @@
 # Project guide
 
-[简体中文](.chrono-harness/USAGE.zh-CN.md) · [中文规则原文](https://github.com/chrono-harness/chrono-harness-instructions/blob/8ca5c8c09a47aeececce1a963678d4263520e0eb/rules.json)
+[简体中文](AGENTS.zh-CN.md) · [中文规则原文](https://github.com/chrono-harness/chrono-harness-instructions/blob/8ca5c8c09a47aeececce1a963678d4263520e0eb/rules.json)
 
 See the [Chrono Harness project index](https://github.com/chrono-harness/chrono-harness-main) for component documentation, repositories and examples.
 
@@ -10,7 +10,7 @@ See the [usage guide](.chrono-harness/USAGE.md) for branches, installation and t
 
 ## Shared instructions
 
-Select rules in `.chrono-harness/rules.json` and add project instructions outside the generated block. See the [attribution](.chrono-harness/licenses/methodology-attribution.md) and [Apache license](.chrono-harness/licenses/trureturing-Apache-2.0.txt).
+Select rules in `.chrono-harness/rules.json` and add project instructions outside the generated block. See the [attribution](.chrono-harness/licenses/methodology-attribution.md) ([中文](.chrono-harness/licenses/methodology-attribution.zh-CN.md)) and [Apache license](.chrono-harness/licenses/trureturing-Apache-2.0.txt).
 
 <!-- chrono-instructions:begin -->
 Generated from registered rules. Edit sources and regenerate, not this file alone. Generation proves neither compliance nor executed checks.
