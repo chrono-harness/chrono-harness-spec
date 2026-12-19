@@ -32,5 +32,6 @@
       "integration": "integration"
     },
     "inputs_program": "chrono-inputs"
-  }
+  },
+  "automatic_cleanup": ".chrono-harness/cleanup.json"
 }

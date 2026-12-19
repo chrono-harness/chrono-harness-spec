@@ -197,6 +197,13 @@
       "edges": []
     },
     {
+      "path": ".chrono-harness/setup-maintenance.sh",
+      "owner": "host",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": []
+    },
+    {
       "path": ".chrono-harness/installer/mise.toml",
       "owner": "host",
       "surface": "product",
@@ -340,6 +347,28 @@
     },
     {
       "path": ".chrono-harness/worktree.json",
+      "owner": "host",
+      "surface": "judge-policy",
+      "cost": "unmeasured",
+      "edges": [],
+      "verification": {
+        "role": "data",
+        "roots": []
+      }
+    },
+    {
+      "path": ".chrono-harness/maintenance-worker.toml",
+      "owner": "host",
+      "surface": "judge-policy",
+      "cost": "unmeasured",
+      "edges": [],
+      "verification": {
+        "role": "data",
+        "roots": []
+      }
+    },
+    {
+      "path": ".chrono-harness/cleanup.json",
       "owner": "host",
       "surface": "judge-policy",
       "cost": "unmeasured",
