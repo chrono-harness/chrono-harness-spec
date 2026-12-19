@@ -262,6 +262,17 @@
       }
     },
     {
+      "path": ".chrono-harness/licenses/methodology-attribution.zh-CN.md",
+      "owner": "host",
+      "surface": "documentation",
+      "cost": "unmeasured",
+      "edges": [],
+      "verification": {
+        "role": "data",
+        "roots": []
+      }
+    },
+    {
       "path": ".chrono-harness/licenses/trureturing-Apache-2.0.txt",
       "owner": "host",
       "surface": "documentation",
@@ -596,6 +607,17 @@
       "surface": "instruction-policy",
       "cost": "unmeasured",
       "edges": []
+    },
+    {
+      "path": "AGENTS.zh-CN.md",
+      "owner": "host",
+      "surface": "documentation",
+      "cost": "unmeasured",
+      "edges": [],
+      "verification": {
+        "role": "data",
+        "roots": []
+      }
     },
     {
       "path": "README.md",
