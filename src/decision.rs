@@ -1,6 +1,6 @@
 //! Decide within the caller's explicit finite scope. Never executes a proposed action.
 use crate::catalog::Result;
-use crate::catalog_policy::can_stop;
+use crate::catalog_policy::{self, Premise, can_stop};
 use crate::evidence::{self, file, name};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -34,7 +34,7 @@ pub fn query(catalogs: &mut crate::catalog::Catalogs<'_>, opts: &Options) -> Res
     Ok(answer)
 }
 
-// verus-boundary f62e3184ce7bbc4d24e7576f4868e69a48b7b9a5c1b6fde60e08ec58b909b4fd Decodes receiver JSON into scope_authorized and enumerates the declared Boolean rule predicates.
+// verus-boundary 0ff84adf98607c383b3ab2ed372a2c7f816198be7c9de2fab7329eadbaea500a Decodes JSON claims, risk and costs, maps names to first_rule slots and renders the joint table and witnesses.
 fn joint(case: &Value, window: &Value, assessment: &Value) -> Result<Value> {
     let goal = name(case, "goal")?;
     let owner = name(case, "owner")?;
@@ -72,58 +72,88 @@ fn joint(case: &Value, window: &Value, assessment: &Value) -> Result<Value> {
     let mut risk_blocked = vec![];
     for (action, requirements) in case["actions"].as_object().ok_or("expected actions")? {
         strings(requirements)?;
-        if case["risk"][action].as_u64().is_some_and(|v| v <= limit) {
+        if catalog_policy::risk_allowed(case["risk"][action].as_u64(), limit) {
             actions[action] = requirements.clone();
         } else {
             risk_blocked.push(action)
         }
     }
     let rules = case["rules"].as_array().ok_or("expected rules")?;
+    let mut preferences = Vec::with_capacity(rules.len());
+    let mut conditions = Vec::with_capacity(rules.len());
     let mut axes = BTreeSet::new();
     let mut fixed = BTreeMap::new();
     for rule in rules {
-        for action in strings(&rule["prefer"])? {
+        let order = strings(&rule["prefer"])?;
+        for &action in &order {
             if case["actions"].get(action).is_none() {
                 return Err(format!("unknown action {action}"));
             }
         }
+        preferences.push(
+            order
+                .into_iter()
+                .filter(|&a| actions.get(a).is_some())
+                .collect::<Vec<_>>(),
+        );
+        let mut condition = Vec::new();
         for (key, value) in rule["when"].as_object().ok_or("expected conjunction")? {
-            if !value.is_boolean() || key.is_empty() {
+            let Some(wanted) = value.as_bool().filter(|_| !key.is_empty()) else {
                 return Err("invalid Boolean predicate".into());
-            }
-            match claims[key]["status"].as_str() {
-                Some("supported") if claims[key]["reusable"] == true => {
-                    fixed.insert(key, true);
+            };
+            condition.push((key, wanted));
+            let status = &claims[key]["status"];
+            match catalog_policy::premise(
+                status == "supported",
+                claims[key]["reusable"] == true,
+                status == "refuted",
+                status == "unknown",
+            ) {
+                Premise::Fixed(value) => {
+                    fixed.insert(key, value);
                 }
-                Some("refuted") => {
-                    fixed.insert(key, false);
-                }
-                Some("unknown") => {
+                Premise::Vary => {
                     axes.insert(key);
                 }
-                _ => return Ok(hold(&format!("missing or conflicting premise {key}"))),
+                Premise::Hold => return Ok(hold(&format!("missing or conflicting premise {key}"))),
             }
         }
+        conditions.push(condition);
     }
     let axes: Vec<_> = axes.into_iter().collect();
-    let Some(count) = 1usize
-        .checked_shl(axes.len() as u32)
-        .filter(|v| *v <= 65536)
-    else {
+    let Some(count) = catalog_policy::joint_count(axes.len()) else {
         return Ok(hold("joint domain exceeds supported size"));
     };
+    // The first slots vary by assignment. Fixed slots keep their decoded values.
+    let slots: BTreeMap<_, _> = axes
+        .iter()
+        .copied()
+        .chain(fixed.keys().copied())
+        .enumerate()
+        .map(|(i, key)| (key, i))
+        .collect();
+    let mut values = vec![false; axes.len()];
+    values.extend(fixed.values().copied());
+    let predicates: Vec<Vec<_>> = conditions
+        .into_iter()
+        .map(|rule| {
+            rule.into_iter()
+                .map(|(key, value)| (slots[key], value))
+                .collect()
+        })
+        .collect();
     let mut domains = json!({});
     let mut costs = json!({});
     for key in &axes {
         domains[*key] = json!(["false", "true"]);
         let sample = &window["evidence"][*key];
-        if sample["cost_ms"].as_u64().is_some_and(|c| c > 0)
-            && sample["sources"].as_array().is_some_and(|s| {
-                !s.is_empty()
-                    && s.iter()
-                        .all(|id| id.as_str().is_some_and(|s| !s.is_empty()))
-            })
-        {
+        let sources: Vec<_> = sample["sources"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|id| id.as_str().is_some_and(|s| !s.is_empty()))
+            .collect();
+        if catalog_policy::measured_cost(sample["cost_ms"].as_u64(), &sources) {
             costs[*key] = sample["cost_ms"].clone();
         }
     }
@@ -131,21 +161,13 @@ fn joint(case: &Value, window: &Value, assessment: &Value) -> Result<Value> {
     for mask in 0..count {
         let mut facts = json!({});
         for (i, k) in axes.iter().enumerate() {
-            facts[*k] = json!((mask & (1 << i) != 0).to_string());
+            values[i] = catalog_policy::assignment_bit(mask, i);
+            facts[*k] = json!(values[i].to_string());
         }
-        let Some(rule) = rules.iter().find(|r| {
-            r["when"].as_object().unwrap().iter().all(|(k, v)| {
-                let actual = fixed.get(k).copied().unwrap_or_else(|| facts[k] == "true");
-                v == actual
-            })
-        }) else {
+        let Some(index) = catalog_policy::first_rule(&predicates, &values) else {
             return Ok(hold("uncovered joint assignment"));
         };
-        let prefer: Vec<_> = strings(&rule["prefer"])?
-            .into_iter()
-            .filter(|a| actions.get(a).is_some())
-            .collect();
-        outcomes.push(json!({"facts":facts,"prefer":prefer}));
+        outcomes.push(json!({"facts":facts,"prefer":preferences[index]}));
     }
     let table = json!({"goal":goal,"owner":owner,"workload":workload,"closed":true,"domains":domains,"actions":actions,"outcomes":outcomes,"cost_ms":costs});
     let mut result = decide(&table, window, claims)?;
@@ -354,6 +376,77 @@ mod tests {
     fn policy(case: &Value) -> Value {
         json!({"scope":{"domain":{"object":"finish","revision":crate::trace::sha(case.to_string().as_bytes()),"purpose":"define-scope","sources":["host"]}},
         "claims":{"domain":{"reusable":true,"receipts":{"support":["scope-file"]}},"verified":{"reusable":true},"a":{"status":"unknown"},"b":{"status":"unknown"}}})
+    }
+
+    #[test]
+    fn joint_risk_is_inclusive_and_unknown_risk_cannot_authorize() {
+        let mut case = json!({"goal":"finish","owner":"host","workload":"pair","scope":"domain",
+            "risk_limit":0,"resolution":"one build","actions":{"ship":[],"defer":[]},
+            "risk":{"ship":0,"defer":0},"rules":[{"when":{},"prefer":["ship","defer"]}]});
+        let window = json!({"status":"comparable","workload":"pair","remaining_ms":1});
+        for (risk, expected) in [
+            (json!(0), "ship"),
+            (json!(1), "defer"),
+            (json!(-1), "defer"),
+            (json!("0"), "defer"),
+            (Value::Null, "defer"),
+        ] {
+            case["risk"]["ship"] = risk;
+            let result = joint(&case, &window, &policy(&case)).unwrap();
+            assert_eq!(result["action"], expected);
+            assert_eq!(
+                result["risk_blocked"],
+                if expected == "ship" {
+                    json!([])
+                } else {
+                    json!(["ship"])
+                }
+            );
+        }
+        case["risk"].as_object_mut().unwrap().remove("ship");
+        case["risk_limit"] = json!(u64::MAX);
+        assert_eq!(
+            joint(&case, &window, &policy(&case)).unwrap()["action"],
+            "defer"
+        );
+    }
+
+    #[test]
+    fn first_matching_rule_uses_fixed_facts_and_only_measured_affordable_costs() {
+        let case = json!({"goal":"finish","owner":"host","workload":"pair","scope":"domain",
+            "risk_limit":1,"resolution":"one build","actions":{"ship":[],"defer":[]},
+            "risk":{"ship":1,"defer":0},"rules":[
+                {"when":{"a":true,"b":false,"c":true},"prefer":["ship"]},
+                {"when":{},"prefer":["defer"]}]});
+        let mut assessment = policy(&case);
+        assessment["claims"]["b"] = json!({"status":"refuted"});
+        assessment["claims"]["c"] = json!({"status":"supported","reusable":true});
+        let mut window = json!({"status":"comparable","workload":"pair","remaining_ms":2,
+            "evidence":{"a":{"cost_ms":2,"sources":["meter"]}}});
+        let answer = joint(&case, &window, &assessment).unwrap();
+        assert_eq!(answer["axes"], json!(["a"]));
+        assert_eq!(answer["fixed"], json!({"b":false,"c":true}));
+        assert_eq!(answer["decision"], "acquire");
+        assert_eq!(answer["opportunity"]["remaining_after_ms"], 0);
+        for (cost, sources) in [
+            (3, json!(["meter"])),
+            (0, json!(["meter"])),
+            (1, json!([])),
+            (1, json!(["meter", ""])),
+        ] {
+            window["evidence"]["a"] = json!({"cost_ms":cost,"sources":sources});
+            assert_eq!(
+                joint(&case, &window, &assessment).unwrap()["decision"],
+                "hold"
+            );
+        }
+        assessment["claims"]["c"]["reusable"] = json!(false);
+        assert_eq!(
+            joint(&case, &window, &assessment).unwrap()["reason"],
+            "missing or conflicting premise c"
+        );
+        assert_eq!(catalog_policy::joint_count(16), Some(65536));
+        assert_eq!(catalog_policy::joint_count(17), None);
     }
 
     #[test]

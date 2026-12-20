@@ -55,6 +55,125 @@ pub fn usable_window(comparable: bool, same_work: bool, remaining: u64) -> bool 
     comparable && same_work && remaining > 0
 }
 
+/// Missing or malformed risk cannot authorize even an unbounded action.
+#[cfg_attr(verus_keep_ghost, verus_spec(allowed =>
+    ensures allowed == (risk.is_some() && risk.unwrap() <= limit)
+))]
+pub fn risk_allowed(risk: Option<u64>, limit: u64) -> bool {
+    match risk {
+        Some(value) => value <= limit,
+        None => false,
+    }
+}
+
+pub enum Premise {
+    Fixed(bool),
+    Vary,
+    Hold,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result =>
+    ensures
+        (result == Premise::Fixed(true)) == (supported && reusable),
+        (result == Premise::Fixed(false)) == (!(supported && reusable) && refuted),
+        (result is Vary) == (!(supported && reusable) && !refuted && unknown),
+        (result is Hold) == (!(supported && reusable) && !refuted && !unknown)
+))]
+pub fn premise(supported: bool, reusable: bool, refuted: bool, unknown: bool) -> Premise {
+    if supported && reusable {
+        Premise::Fixed(true)
+    } else if refuted {
+        Premise::Fixed(false)
+    } else if unknown {
+        Premise::Vary
+    } else {
+        Premise::Hold
+    }
+}
+
+/// Up to 16 unknowns give at most 65,536 assignments, including the empty one.
+#[cfg_attr(verus_keep_ghost, verus_spec(result =>
+    ensures result.is_some() == (axes <= 16),
+        result matches Some(n) ==> n == (1usize << axes)
+))]
+pub fn joint_count(axes: usize) -> Option<usize> {
+    if axes <= 16 {
+        Some(1usize << axes)
+    } else {
+        None
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result =>
+    ensures result == (axis < 16 && (mask & (1usize << axis)) != 0)
+))]
+pub fn assignment_bit(mask: usize, axis: usize) -> bool {
+    axis < 16 && (mask & (1usize << axis)) != 0
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result =>
+    ensures result == (cost.is_some() && cost.unwrap() > 0 && sources.len() > 0
+        && forall|i:int| 0 <= i < sources.len() ==> #[trigger] sources@[i])
+))]
+pub fn measured_cost(cost: Option<u64>, sources: &[bool]) -> bool {
+    match cost {
+        Some(value) => value > 0 && path_ready(sources),
+        None => false,
+    }
+}
+
+// Slots refer to the decoded fixed facts and the current joint assignment.
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn matches_rule(rule: Seq<(usize, bool)>, facts: Seq<bool>) -> bool {
+        forall|j: int| 0 <= j < rule.len() ==> (#[trigger] rule[j]).0 < facts.len()
+            && facts[rule[j].0 as int] == rule[j].1
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok =>
+    ensures ok == matches_rule(rule@, facts@)
+))]
+fn rule_matches(rule: &[(usize, bool)], facts: &[bool]) -> bool {
+    let mut j = 0;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant j <= rule.len(),
+            forall|i:int| 0 <= i < j ==> (#[trigger] rule@[i]).0 < facts.len()
+                && facts@[rule@[i].0 as int] == rule@[i].1,
+        decreases rule.len() - j
+    ))]
+    while j < rule.len() {
+        let (slot, wanted) = rule[j];
+        if slot >= facts.len() || facts[slot] != wanted {
+            return false;
+        }
+        j += 1;
+    }
+    true
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result =>
+    ensures
+        result matches Some(k) ==> k < rules.len() && matches_rule(rules@[k as int]@, facts@)
+            && (forall|j:int| 0 <= j < k ==> !matches_rule(#[trigger] rules@[j]@, facts@)),
+        result.is_none() ==> forall|j:int| 0 <= j < rules.len() ==> !matches_rule(#[trigger] rules@[j]@, facts@)
+))]
+pub fn first_rule(rules: &[Vec<(usize, bool)>], facts: &[bool]) -> Option<usize> {
+    let mut k = 0;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant k <= rules.len(),
+            forall|j:int| 0 <= j < k ==> !matches_rule(#[trigger] rules@[j]@, facts@),
+        decreases rules.len() - k
+    ))]
+    while k < rules.len() {
+        if rule_matches(&rules[k], facts) {
+            return Some(k);
+        }
+        k += 1;
+    }
+    None
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(result =>
     ensures result == (comparable && same_work && remaining > 0 && cost > 0 && cost <= remaining)
 ))]
