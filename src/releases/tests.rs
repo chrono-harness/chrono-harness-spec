@@ -276,6 +276,43 @@ fn direct_release_peels_annotated_tag_and_reads_bound_catalog() {
 }
 
 #[test]
+fn explicit_preview_keeps_the_slot_of_the_inherited_requirement() {
+    let mut doc = catalog();
+    let stable = doc["deliveries"][0].clone();
+    let mut other = stable.clone();
+    other["requirement"] = json!("pr/other");
+    let mut exact = stable.clone();
+    exact["tag"] = json!("v0.1.22-alpha.1");
+    exact["state"] = json!("planned");
+    let mut new = exact.clone();
+    new["requirement"] = json!("pr/new");
+    doc["deliveries"] = json!([stable, other, new, exact]);
+    assert_eq!(
+        declarations(&doc, "v0.1.22-alpha.1"),
+        [&exact, &other, &new]
+    );
+    assert_eq!(declarations(&doc, TAG), [&stable, &other]);
+}
+
+#[test]
+fn release_source_must_match_a_pinned_commit() {
+    let doc = catalog();
+    let mut meta = metadata();
+    let inspect =
+        |meta: &Value| evaluate(REPO, &doc, TAG, Some(meta), Some(COMMIT), &Snapshot::Absent);
+    meta["target_commitish"] = json!("dev");
+    assert_eq!(inspect(&meta).unwrap()["coverage"], "unknown");
+    meta["target_commitish"] = json!(COMMIT);
+    assert_eq!(inspect(&meta).unwrap()["publication"], "stable");
+    meta["target_commitish"] = json!("f".repeat(40));
+    assert!(
+        inspect(&meta)
+            .unwrap_err()
+            .contains("unbound public Release")
+    );
+}
+
+#[test]
 fn historical_and_preview_require_their_own_evidence() {
     let mut doc = catalog();
     doc["deliveries"][0]["state"] = json!("historical");
