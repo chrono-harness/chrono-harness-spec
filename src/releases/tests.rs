@@ -47,6 +47,77 @@ fn adoption_requires_the_received_asset_and_an_execution_on_that_revision() {
     assert!(join_asset(&opts, &asset, b"real", &json!({"tools":["tool"]})).is_err());
     assert!(used_tool(&receipt, Some("execute")).is_err());
 }
+
+#[test]
+fn operation_adoption_requires_one_bound_execution_across_both_report_formats() {
+    let opts = Adoption {
+        criterion: String::new(),
+        tag: "v0.1.2".into(),
+        asset: "tool".into(),
+        received: "binary".into(),
+        report: "report".into(),
+        host_commit: COMMIT.into(),
+        operation: Some("build".into()),
+        reverse: false,
+    };
+    let digest = crate::trace::sha(b"tool");
+    let asset = json!({"digest":format!("sha256:{digest}")});
+    let row = json!({"operation":"build","receipt":{"operation":"build","process":{
+        "exit_code":1,"executable":"bin/tool","sha256":digest
+    }}});
+    for mut report in [
+        json!({"candidate":COMMIT,"tests":{"executed":[row]}}),
+        json!({"request":{"candidate":COMMIT},"response":{"evidence":{"executed":[row]}}}),
+    ] {
+        let result = join_asset(&opts, &asset, b"tool", &report).unwrap();
+        assert_eq!(result["state"], "adopted");
+        assert_eq!(result["execution"]["exit_code"], 1);
+        report["tests"]["executed"] = json!([row]);
+        report["response"]["evidence"]["executed"] = json!([row]);
+        assert!(
+            join_asset(&opts, &asset, b"tool", &report)
+                .unwrap_err()
+                .contains("found 2")
+        );
+    }
+    let mut wrong = json!({"candidate":COMMIT,"tests":{"executed":[row]}});
+    wrong["tests"]["executed"][0]["receipt"]["operation"] = json!("other");
+    assert!(
+        used_tool(&wrong, Some("build"))
+            .unwrap_err()
+            .contains("unbound")
+    );
+}
+
+#[test]
+fn adoption_diagnostics_preserve_the_first_mismatch() {
+    let opts = Adoption {
+        criterion: String::new(),
+        tag: "v0.1.2".into(),
+        asset: "tool".into(),
+        received: "binary".into(),
+        report: "report".into(),
+        host_commit: COMMIT.into(),
+        operation: None,
+        reverse: false,
+    };
+    let digest = crate::trace::sha(b"tool");
+    let asset = json!({"digest":format!("sha256:{digest}")});
+    let mut report = json!({"candidate":COMMIT,"request":{"candidate":"wrong"},
+        "runner":{"path":"bin/tool","sha256":"wrong","version":"old"}});
+    let check = |report: &Value, bytes: &[u8]| {
+        join_asset(&opts, &asset, bytes, report).unwrap()["reason"].clone()
+    };
+    assert_eq!(check(&report, b"wrong"), "host revision");
+    report["request"]["candidate"] = json!(COMMIT);
+    assert_eq!(check(&report, b"wrong"), "received asset digest");
+    assert_eq!(check(&report, b"tool"), "executed binary digest");
+    report["runner"]["sha256"] = json!(digest);
+    assert_eq!(check(&report, b"tool"), "runner version");
+    report["runner"]["path"] = json!("");
+    assert!(join_asset(&opts, &asset, b"tool", &report).is_err());
+}
+
 impl FixedCatalogReader for NoDefinitions {
     fn read(&self, _: &str, _: &str, _: Option<&Path>) -> Result<Vec<u8>> {
         panic!("unexpected external definition")
