@@ -39,6 +39,56 @@ pub fn check_host_bindings(candidates: usize, hosts: usize) -> bool {
     candidates == 0 && hosts != 0
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(ok =>
+    ensures ok == (mode matches Some(m) && (m@ == "100644"@ || m@ == "100755"@))
+))]
+pub fn regular_blob(mode: Option<&str>) -> bool {
+    let Some(mode) = mode else { return false };
+    mode == "100644" || mode == "100755"
+}
+
+/// A rules file is sufficient, even when the optional binding list is unreadable.
+#[cfg_attr(verus_keep_ghost, verus_spec(out =>
+    requires !rules ==> bindings.requires(()),
+    ensures rules ==> out == Ok(true),
+        !rules ==> bindings.ensures((), out)
+))]
+pub fn needs_rule_trace<E, F: FnOnce() -> Result<bool, E>>(
+    rules: bool,
+    bindings: F,
+) -> Result<bool, E> {
+    if rules { Ok(true) } else { bindings() }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(attach =>
+    ensures attach == (state matches Some(s) && s@ == "current"@)
+))]
+pub fn attach_rules(state: Option<&str>) -> bool {
+    match state {
+        Some(s) => s == "current",
+        None => false,
+    }
+}
+
+pub enum RuleBinding {
+    Add,
+    Reuse,
+    Conflict,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(action =>
+    ensures (action is Add) == bound.is_none(),
+        (action is Reuse) == (bound matches Some(d) && d@ == selected@),
+        (action is Conflict) == (bound matches Some(d) && d@ != selected@)
+))]
+pub fn rule_binding(bound: Option<&str>, selected: &str) -> RuleBinding {
+    match bound {
+        None => RuleBinding::Add,
+        Some(d) if d == selected => RuleBinding::Reuse,
+        Some(_) => RuleBinding::Conflict,
+    }
+}
+
 /// Only an omitted index field may select the default reader.
 #[cfg_attr(verus_keep_ghost, verus_spec(result =>
     ensures
