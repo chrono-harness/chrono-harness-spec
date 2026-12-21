@@ -89,6 +89,48 @@ pub fn rule_binding(bound: Option<&str>, selected: &str) -> RuleBinding {
     }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(selected =>
+    ensures selected == (owner.is_none() || (owner matches Some(id)
+        && (product matches Some(name) && name@ == id@)))
+))]
+pub fn select_host(owner: Option<&str>, product: Option<&str>) -> bool {
+    match (owner, product) {
+        (None, _) => true,
+        (Some(a), Some(b)) => a == b,
+        _ => false,
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(accepted =>
+    ensures accepted == (local_id && local_source &&
+        (target matches Some((kind, rev)) && kind@ == "criterion"@ && rev@ == revision@) &&
+        (origin matches Some((kind, rev)) && kind@ == "source"@ && rev@ == revision@))
+))]
+pub fn trace_endpoints(
+    revision: &str,
+    local_id: bool,
+    local_source: bool,
+    target: Option<(&str, &str)>,
+    origin: Option<(&str, &str)>,
+) -> bool {
+    let (Some((to, to_rev)), Some((from, from_rev))) = (target, origin) else {
+        return false;
+    };
+    local_id
+        && local_source
+        && to == "criterion"
+        && from == "source"
+        && to_rev == revision
+        && from_rev == revision
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(complete =>
+    ensures complete == (repositories == 0 && criteria == 0)
+))]
+pub fn bindings_complete(repositories: usize, criteria: usize) -> bool {
+    repositories == 0 && criteria == 0
+}
+
 /// Only an omitted index field may select the default reader.
 #[cfg_attr(verus_keep_ghost, verus_spec(result =>
     ensures

@@ -1,7 +1,8 @@
 //! Typed projections over the selected catalog revisions. References are not proof.
 use crate::catalog::{Catalogs, MAIN, PREFIX, Result, unique_json, valid_oid};
 use crate::catalog_policy::{
-    RuleBinding, attach_rules, needs_rule_trace, regular_blob, rule_binding,
+    RuleBinding, attach_rules, bindings_complete, needs_rule_trace, regular_blob, rule_binding,
+    select_host, trace_endpoints,
 };
 use serde_json::{Value, json};
 use sha1::{Digest, Sha1};
@@ -767,7 +768,7 @@ fn registration_owner(opts: &Options) -> Option<&str> {
     Some(requirement.split_once('/')?.0)
 }
 
-// verus-boundary d321c64050a25b33bde590eccad97f0eb4039aab1f1364379988d3ba8df74596 Reads pinned manifests and passes the entry's reader choice only to indexed external hosts.
+// verus-boundary 654dab47a3498aa9f4182b1e56dd840cb766c9d63668bb740a28c04f18bebec7 Apply select_host and trace_endpoints to parsed names, JSON node identities and fixed revisions. Retain host read errors and coverage gaps.
 fn registered(catalogs: &mut Catalogs<'_>, owner: Option<&str>) -> Result<Snapshot> {
     let mut snapshot = Snapshot::default();
     let root = catalogs
@@ -777,7 +778,7 @@ fn registered(catalogs: &mut Catalogs<'_>, owner: Option<&str>) -> Result<Snapsh
         .to_owned();
     for repo in catalogs.repositories() {
         let revision = catalogs.pins.get(&repo).cloned();
-        let selected = owner.is_none_or(|id| repo.strip_prefix(PREFIX) == Some(id));
+        let selected = select_host(owner, repo.strip_prefix(PREFIX));
         let locale = catalogs.hosts.get(&repo).filter(|_| selected).cloned();
         let separate_reader = catalogs.separate_provider_reader;
         let checkout = catalogs.checkout(&repo);
@@ -847,16 +848,18 @@ fn registered(catalogs: &mut Catalogs<'_>, owner: Option<&str>) -> Result<Snapsh
                                     let origin = field(edge, "from")?;
                                     let product =
                                         repo.strip_prefix(PREFIX).ok_or("wrong contract owner")?;
-                                    if !id.starts_with(&format!("{product}/"))
-                                        || !origin
-                                            .starts_with(&format!("{product}@{identity}:source:"))
-                                        || snapshot.nodes.get(id).is_none_or(|v| {
-                                            v["kind"] != "criterion" || v["revision"] != identity
-                                        })
-                                        || snapshot.nodes.get(origin).is_none_or(|v| {
-                                            v["kind"] != "source" || v["revision"] != identity
-                                        })
-                                    {
+                                    let endpoint = |key: &str| {
+                                        let node = snapshot.nodes.get(key)?;
+                                        Some((node["kind"].as_str()?, node["revision"].as_str()?))
+                                    };
+                                    if !trace_endpoints(
+                                        &identity,
+                                        id.starts_with(&format!("{product}/")),
+                                        origin
+                                            .starts_with(&format!("{product}@{identity}:source:")),
+                                        endpoint(id),
+                                        endpoint(origin),
+                                    ) {
                                         return Err(format!("invalid trace endpoints for {id}"));
                                     }
                                     snapshot.contracts.entry(id.to_owned()).or_default().push(json!({"contract":field(edge,"trace")?,"source":format!("{repo}@{identity}:{}",field(edge,"source")?),"implementation":origin}));
@@ -893,9 +896,9 @@ pub(crate) fn check_bindings(catalogs: &mut Catalogs<'_>) -> Result<usize> {
     Ok(catalogs.hosts.len() + 1)
 }
 
-// verus-boundary 9fa14c84881d472a6c05915ead7db87640caac07038620c5c299b47b245882e1 Returns the original registrar and source diagnostics for a rejected index.
+// verus-boundary b4ce556ea2bfc8ae703cf17e0bdd3e02b45c0099353d964e78e54395f4b743f3 Format repository and criterion diagnostics when bindings_complete rejects their counts.
 fn require_complete(snapshot: &Snapshot) -> Result<()> {
-    if snapshot.gaps.is_empty() && snapshot.condition_gaps.is_empty() {
+    if bindings_complete(snapshot.gaps.len(), snapshot.condition_gaps.len()) {
         return Ok(());
     }
     let mut errors: Vec<_> = snapshot
@@ -1734,6 +1737,28 @@ mod tests {
         }
         opts.fragment.push("extra.json".into());
         assert_eq!(registration_owner(&opts), None);
+    }
+
+    #[test]
+    fn pinned_trace_requires_local_source_and_criterion_at_one_revision() {
+        assert!(select_host(None, None));
+        assert!(select_host(Some("spec"), Some("spec")));
+        assert!(!select_host(Some("spec"), None));
+        assert!(!select_host(Some("spec"), Some("spec-extra")));
+        let criterion = Some(("criterion", REV));
+        let source = Some(("source", REV));
+        assert!(trace_endpoints(REV, true, true, criterion, source));
+        for (target, origin) in [
+            (source, criterion),
+            (None, source),
+            (criterion, None),
+            (Some(("criterion", "earlier")), source),
+            (criterion, Some(("source", "later"))),
+        ] {
+            assert!(!trace_endpoints(REV, true, true, target, origin));
+        }
+        assert!(!trace_endpoints(REV, false, true, criterion, source));
+        assert!(!trace_endpoints(REV, true, false, criterion, source));
     }
 
     #[test]
