@@ -227,3 +227,33 @@ pub fn tree_entry(unique: bool, kind_matches: bool, blob: bool, regular: bool) -
 pub fn use_inline_blob(complete: bool, has_text: bool) -> bool {
     complete && has_text
 }
+
+/// Each distinct commit has at most one regular catalog, even when tags share it.
+#[cfg_attr(verus_keep_ghost, verus_spec(gaps =>
+    ensures gaps.is_some() == (catalogs <= commits),
+        gaps.is_some() ==> gaps.unwrap() + catalogs == commits
+))]
+pub fn catalog_gaps(commits: usize, catalogs: usize) -> Option<usize> {
+    commits.checked_sub(catalogs)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(accepted =>
+    ensures accepted == (null || count == Some(0usize))
+))]
+pub fn query_errors_clear(null: bool, count: Option<usize>) -> bool {
+    null || count == Some(0)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(accepted =>
+    ensures accepted == (commit && valid)
+))]
+pub fn published_commit(commit: bool, valid: bool) -> bool {
+    commit && valid
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(accepted =>
+    ensures accepted == (blob && observed@ == requested@)
+))]
+pub fn catalog_blob(blob: bool, observed: &str, requested: &str) -> bool {
+    blob && observed == requested
+}

@@ -417,6 +417,67 @@ fn shared_tags_read_one_commit_and_one_blob_and_invalid_catalogs_remain_per_tag(
 }
 
 #[test]
+fn missing_catalogs_count_distinct_published_commits() {
+    for (second, expected) in [(COMMIT.to_owned(), 1), ("f".repeat(40), 2)] {
+        let mut newer = metadata();
+        newer["tag_name"] = json!("v0.1.23");
+        newer["html_url"] = json!(format!("https://github.com/{REPO}/releases/tag/v0.1.23"));
+        newer["target_commitish"] = json!(second);
+        let trees = if expected == 1 {
+            json!({"q0":null})
+        } else {
+            json!({"q0":null,"q1":{"__typename":"Tree","entries":[]}})
+        };
+        let gh = Mock::new(vec![
+            graphql(json!({"q0":{"__typename":"Commit","oid":COMMIT},
+                           "q1":{"__typename":"Commit","oid":second}})),
+            graphql(trees),
+        ]);
+        gh.replies
+            .borrow_mut()
+            .push_front(Ok(format!("{}\n{newer}", metadata()).into_bytes()));
+        let result = versions(&gh, &NoDefinitions, REPO, &catalog(), ID).unwrap();
+        assert_eq!(result["releases_without_catalog"], expected);
+        let calls = gh.calls.borrow();
+        assert_eq!(calls.len(), 3);
+        assert_eq!(calls[2][2].matches(":spec").count(), expected);
+    }
+}
+
+#[test]
+fn failed_or_inconsistent_objects_are_not_missing_catalogs() {
+    let run = |objects: Vec<Value>, reason: &str| {
+        let gh = Mock::new(objects);
+        gh.replies
+            .borrow_mut()
+            .push_front(Ok(metadata().to_string().into_bytes()));
+        let error = versions(&gh, &NoDefinitions, REPO, &catalog(), ID).unwrap_err();
+        assert!(error.contains(reason), "{error}");
+        assert!(gh.replies.borrow().is_empty());
+    };
+    let commit = graphql(json!({"q0":{"__typename":"Commit","oid":COMMIT}}));
+    let tree = |entries: Value| graphql(json!({"q0":{"__typename":"Tree","entries":entries}}));
+    let entry = json!({"name":"catalog.json","oid":oid("{}"),"mode":0o100644});
+    run(vec![commit.clone(), graphql(json!({}))], "missing q0");
+    run(
+        vec![graphql(json!({"q0":{"__typename":"Tree","oid":COMMIT}}))],
+        "does not resolve to a commit",
+    );
+    run(
+        vec![commit.clone(), tree(json!([entry, entry]))],
+        "duplicate catalog entry",
+    );
+    run(
+        vec![
+            commit,
+            tree(json!([entry])),
+            graphql(json!({"q0":{"__typename":"Blob","oid":COMMIT}})),
+        ],
+        "missing catalog blob",
+    );
+}
+
+#[test]
 fn partial_listing_and_graphql_errors_are_reported() {
     let gh = Mock::new(vec![]);
     gh.replies
