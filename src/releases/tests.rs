@@ -49,6 +49,45 @@ fn adoption_requires_the_received_asset_and_an_execution_on_that_revision() {
 }
 
 #[test]
+fn adoption_matches_the_commit_of_an_endpoint_without_ignoring_conflicts() {
+    let opts = Adoption {
+        criterion: String::new(),
+        tag: "v0.1.2".into(),
+        asset: "tool".into(),
+        received: "binary".into(),
+        report: "report".into(),
+        host_commit: COMMIT.into(),
+        operation: None,
+        reverse: false,
+    };
+    let digest = crate::trace::sha(b"tool");
+    let asset = json!({"digest":format!("sha256:{digest}")});
+    let check = |report: &Value| join_asset(&opts, &asset, b"tool", report);
+    let endpoint = json!({"commit":COMMIT,"tree":"e".repeat(40),"root":"checkout"});
+    let mut report = json!({"candidate":COMMIT,"request":{"candidate":endpoint},
+        "runner":{"path":"bin/tool","sha256":digest,"version":"0.1.2"}});
+    let accepted = check(&report).unwrap();
+    assert_eq!(accepted["state"], "adopted");
+    assert_eq!(accepted["host_commit"], COMMIT);
+    for bad in [
+        json!({"commit":"f".repeat(40)}),
+        json!({}),
+        json!({"commit":7}),
+        Value::Null,
+    ] {
+        report["request"]["candidate"] = bad;
+        assert_eq!(check(&report).unwrap()["reason"], "host revision");
+    }
+    report["request"]["candidate"] = endpoint;
+    report["candidate"] = json!("f".repeat(40));
+    assert_eq!(check(&report).unwrap()["reason"], "host revision");
+    report.as_object_mut().unwrap().remove("candidate");
+    assert_eq!(check(&report).unwrap()["state"], "adopted");
+    report["request"]["candidate"] = json!({});
+    assert!(check(&report).is_err());
+}
+
+#[test]
 fn operation_adoption_requires_one_bound_execution_across_both_report_formats() {
     let opts = Adoption {
         criterion: String::new(),

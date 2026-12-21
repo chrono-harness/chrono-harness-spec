@@ -85,16 +85,17 @@ fn used_tool(report: &Value, operation: Option<&str>) -> Result<Value> {
     Ok(hits.remove(0))
 }
 
-// verus-boundary b97c49d4681de08e07862d51dd46a9f0560f7ddda3d5f8f5761ca624219b9467 Decode host and runtime fields and hash received bytes for execution_identity, adoption_mismatch and adoption_state.
+// verus-boundary 15cc8dbe7a7a85199b6fe30ea5a1c435926aa32889630f1b07b9bf22bd0dfebc Decode the request endpoint for request_commit and supply the two commit identities and file digests to execution_identity, adoption_mismatch and adoption_state.
 fn join_asset(opts: &Adoption, asset: &Value, bytes: &[u8], report: &Value) -> Result<Value> {
     let digest = crate::trace::sha(bytes);
     let expected = asset["digest"]
         .as_str()
         .and_then(|s| s.strip_prefix("sha256:"))
         .ok_or("missing public asset digest")?;
-    let actual = report
+    let request = report["request"]
         .get("candidate")
-        .unwrap_or(&report["request"]["candidate"]);
+        .map(|endpoint| crate::release_policy::request_commit(endpoint, endpoint.get("commit")));
+    let actual = report.get("candidate").or(request).unwrap_or(&Value::Null);
     let used = used_tool(report, opts.operation.as_deref())?;
     if !execution_identity(
         actual.is_string(),
@@ -105,9 +106,7 @@ fn join_asset(opts: &Adoption, asset: &Value, bytes: &[u8], report: &Value) -> R
     }
     let mismatch = adoption_mismatch(
         actual == &opts.host_commit,
-        report["request"]
-            .get("candidate")
-            .is_none_or(|x| x == actual),
+        request.is_none_or(|x| x == actual),
         digest == expected,
         used["sha256"] == expected,
         opts.operation.is_none(),

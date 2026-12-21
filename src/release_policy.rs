@@ -8,6 +8,17 @@ pub fn unique_match(count: usize) -> bool {
     count == 1
 }
 
+/// A request may carry an endpoint object or a direct commit.
+#[cfg_attr(verus_keep_ghost, verus_spec(selected =>
+    ensures selected == match commit { Some(id) => id, None => candidate }
+))]
+pub fn request_commit<'a, T>(candidate: &'a T, commit: Option<&'a T>) -> &'a T {
+    match commit {
+        Some(id) => id,
+        None => candidate,
+    }
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(result =>
     ensures result == (exit && operation)
 ))]
