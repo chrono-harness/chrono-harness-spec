@@ -11,7 +11,7 @@ use vstd::prelude::*;
         result.is_none() == (explicit && !recognized)
 ))]
 pub fn separate_provider_reader(explicit: bool, recognized: bool) -> Option<bool> {
-    if !explicit {
+    if explicit {
         Some(false)
     } else if recognized {
         Some(true)
