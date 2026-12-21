@@ -1,7 +1,8 @@
 //! Evaluate a finite receiver-declared scope. The caller authenticates observations.
 use crate::catalog::{Result, unique_json};
 use crate::catalog_policy::{
-    advance_queue, bound_correction, claim_status, covers_graph, observation, path_ready,
+    Origin, adoption_identity, advance_queue, bound_correction, claim_status, covers_graph,
+    fresh_origin, live_trace, observation, origin, original_verdict, path_ready, reassess,
     reuse_evaluation, same_premises,
 };
 use serde_json::{Value, json};
@@ -293,51 +294,54 @@ fn evaluate(
     json!({"claims":rows,"changed":changed,"evaluated":visited})
 }
 
-// verus-boundary 49151d7388e16c501fbbfeaebb5983cd8b5ca8fbd8a1a511a9cbfd26eeedf7a7 Projects a matching native trace or adoption record into receiver fields and preserves unknown observations.
+// verus-boundary aead6042314c5b78529a81b6447adde3dd0ceea7e37b00d88b8c9abe3d705ab2 Decode typed field comparisons for live_trace and adoption_identity and serialize original_verdict.
 fn project(claim: &str, rule: &Value, loc: &Value, answer: &Value) -> Result<Value> {
     let request = &loc["request"];
     let source = name(loc, "source")?;
     let condition = name(request, "criterion")?;
     let revision = name(rule, "revision")?;
     let object = name(rule, "object")?;
-    let (matches, state) = match source {
-        "trace" => {
-            let same = request["candidate"] == revision
-                && answer["candidate"] == revision
-                && request["repository"].is_string()
-                && request["repository"] == answer["repository"]
-                && request["run"].is_u64()
-                && request["run"] == answer["run"]
-                && request["collection_attempt"].is_u64()
-                && request["collection_attempt"] == answer["trace"]["attempt"]
-                && request["unit"].is_string()
-                && request["unit"] == answer["unit"]
-                && request.get("collection").is_none();
-            (same, &answer["criterion_verdict"])
-        }
-        "adoption" => {
-            let same = request["host_commit"] == revision
-                && answer["host_commit"] == revision
-                && answer["asset"] == request["asset"]
-                && answer["report_sha256"].is_string()
-                && answer["report_sha256"] == loc["report_sha256"];
-            (same, &answer["state"])
-        }
-        _ => return Err(format!("{claim}: unsupported origin {source}")),
+    let reader = origin(source).ok_or_else(|| format!("{claim}: unsupported origin {source}"))?;
+    let (identity, state) = match reader {
+        Origin::Trace => (
+            live_trace(
+                request["candidate"] == revision,
+                answer["candidate"] == revision,
+                request["repository"].is_string() && request["repository"] == answer["repository"],
+                request["run"].is_u64() && request["run"] == answer["run"],
+                request["collection_attempt"].is_u64()
+                    && request["collection_attempt"] == answer["trace"]["attempt"],
+                request["unit"].is_string() && request["unit"] == answer["unit"],
+                request.get("collection").is_some(),
+            ),
+            &answer["criterion_verdict"],
+        ),
+        Origin::Adoption => (
+            adoption_identity(
+                request["host_commit"] == revision,
+                answer["host_commit"] == revision,
+                answer["asset"] == request["asset"],
+                answer["report_sha256"].is_string()
+                    && answer["report_sha256"] == loc["report_sha256"],
+            ),
+            &answer["state"],
+        ),
     };
-    let bound = matches && condition == object && answer["criterion"] == object;
-    let positive =
-        source == "trace" && state == "observed" || source == "adoption" && state == "adopted";
-    let negative =
-        source == "trace" && state == "conflict" || source == "adoption" && state == "mismatch";
+    let (refutes, readable) = original_verdict(
+        reader,
+        state.as_str().unwrap_or_default(),
+        identity,
+        condition == object,
+        answer["criterion"] == object,
+    );
     Ok(
         json!({"claim":claim,"object":object,"revision":revision,"purpose":rule["purpose"],"source":source,
         "locator":format!("{source}:{condition}"),"issued":loc["issued"],"expires":loc["expires"],
-        "kind":if bound && negative {"refutes"}else{"supports"},"readable":bound && (positive||negative)}),
+        "kind":if refutes {"refutes"}else{"supports"},"readable":readable}),
     )
 }
 
-// verus-boundary 5e7dd7d3fa6588de7327dc2209dc5cab03829745343073b74628c822c4913834 Decodes receiver-owned origin requests and invokes the corresponding native reader, retaining original diagnostics.
+// verus-boundary 70dc1c90811baaa9f0aa3818417a8c045da0b58fd7a4a7429e6508da1e4fa57e Look up retained keys for fresh_origin, invoke the selected origin reader and preserve its result or failure.
 fn originals(
     catalogs: &mut crate::catalog::Catalogs<'_>,
     policy: &Value,
@@ -349,21 +353,21 @@ fn originals(
             continue;
         };
         for (id, locator) in locators.as_object().ok_or("expected named origins")? {
-            if id.is_empty() || records.get(id).is_some() {
+            if !fresh_origin(id, records.get(id).is_some()) {
                 return Err(format!("duplicate or empty origin {id}"));
             }
             let parse = |e: serde_json::Error| format!("{id}: {e}");
             let q = &locator["request"];
-            let result = match name(locator, "source")? {
-                "trace" => crate::trace::query(
+            let result = match origin(name(locator, "source")?) {
+                Some(Origin::Trace) => crate::trace::query(
                     catalogs,
                     &serde_json::from_value(q.clone()).map_err(parse)?,
                 ),
-                "adoption" => crate::releases::adoption(
+                Some(Origin::Adoption) => crate::releases::adoption(
                     catalogs,
                     &serde_json::from_value(q.clone()).map_err(parse)?,
                 ),
-                _ => return Err(format!("{id}: unsupported origin")),
+                None => return Err(format!("{id}: unsupported origin")),
             }
             .unwrap_or_else(|reason| json!({"reason":reason}));
             records[id] = project(claim, rule, locator, &result)?;
@@ -373,7 +377,7 @@ fn originals(
     Ok(originals)
 }
 
-// verus-boundary 0d4bb6175860fb0910bc6c1be9d594fcdeb387c88a881dde3c0b1a71524da4f3 Resolves policy, evaluation time and original records and returns the affected claims and proofs.
+// verus-boundary fbbbab913fa6344e029dc1817b8ef643efce70c260ed59ce363eddb0ba956b54 Read time, purpose and receiver files, reject reserved origin records and run the evaluation selected by reassess.
 pub fn query(catalogs: &mut crate::catalog::Catalogs<'_>, opts: &Options) -> Result<Value> {
     let policy = file(&opts.policy)?;
     if let Some(claim) = &opts.claim {
@@ -389,9 +393,8 @@ pub fn query(catalogs: &mut crate::catalog::Catalogs<'_>, opts: &Options) -> Res
             .as_secs(),
     };
     let since = opts.since.unwrap_or(at);
-    if since > at {
-        return Err("comparison starts after evaluation".into());
-    }
+    let recompute = reassess(since, at, !opts.withdraw.is_empty())
+        .ok_or("comparison starts after evaluation")?;
     let mut records = opts
         .records
         .as_deref()
@@ -400,7 +403,7 @@ pub fn query(catalogs: &mut crate::catalog::Catalogs<'_>, opts: &Options) -> Res
         .unwrap_or_else(|| json!({}));
     let retained = records.as_object().ok_or("expected records object")?;
     for (id, r) in retained {
-        if matches!(r["source"].as_str(), Some("trace" | "adoption")) {
+        if r["source"].as_str().and_then(origin).is_some() {
             return Err(format!("{id}: live authorities require an original"));
         }
     }
@@ -410,7 +413,7 @@ pub fn query(catalogs: &mut crate::catalog::Catalogs<'_>, opts: &Options) -> Res
     let original = admit(&policy, &records, since, &BTreeSet::new())?;
     let sorted = order(&original)?;
     let base = evaluate(&original, &sorted, None);
-    let mut result = if opts.withdraw.is_empty() && at == since {
+    let mut result = if !recompute {
         base
     } else {
         let updated = admit(
@@ -452,6 +455,60 @@ mod tests {
         assert_eq!(inspect(&response)["kind"], "refutes");
         response["trace"]["attempt"] = json!(2);
         assert_ne!(inspect(&response)["kind"], "refutes");
+        response["trace"]["attempt"] = json!(1);
+        for key in ["repository", "run", "unit", "criterion"] {
+            let mut missing = response.clone();
+            missing.as_object_mut().unwrap().remove(key);
+            assert_eq!(inspect(&missing)["readable"], false);
+        }
+        let mut archive = locator.clone();
+        archive["request"]["collection"] = json!("archive");
+        let archived = project("a", &scope, &archive, &response).unwrap();
+        assert_eq!(archived["readable"], false);
+    }
+
+    #[test]
+    fn adoption_verdict_is_bound_to_the_received_report() {
+        let rule = json!({"object":"c","revision":"h","purpose":"reuse"});
+        let locator = json!({"source":"adoption","report_sha256":"d","issued":1,"expires":3,
+            "request":{"criterion":"c","host_commit":"h","asset":"bin"}});
+        let answer = json!({"criterion":"c","host_commit":"h","asset":"bin",
+            "report_sha256":"d","state":"adopted"});
+        let inspect = |v: &Value| project("a", &rule, &locator, v).unwrap();
+        let positive = inspect(&answer);
+        assert_eq!(positive["readable"], true);
+        assert_eq!(positive["kind"], "supports");
+        for key in [
+            "criterion",
+            "host_commit",
+            "asset",
+            "report_sha256",
+            "state",
+        ] {
+            let mut wrong = answer.clone();
+            wrong[key] = json!("other");
+            assert_eq!(inspect(&wrong)["readable"], false);
+        }
+        let mut negative = answer;
+        negative["state"] = json!("mismatch");
+        assert_eq!(inspect(&negative)["kind"], "refutes");
+        assert_eq!(inspect(&negative)["readable"], true);
+        negative["report_sha256"] = Value::Null;
+        assert_ne!(inspect(&negative)["kind"], "refutes");
+        assert_eq!(inspect(&negative)["readable"], false);
+        assert_eq!(inspect(&json!({"reason":"unavailable"}))["readable"], false);
+    }
+
+    #[test]
+    fn assessment_rejects_duplicate_origins_and_reversed_intervals() {
+        assert!(!fresh_origin("", false));
+        assert!(!fresh_origin("r", true));
+        assert!(fresh_origin("r", false));
+        assert!(origin("ci").is_none());
+        assert_eq!(reassess(4, 3, true), None);
+        assert_eq!(reassess(4, 4, false), Some(false));
+        assert_eq!(reassess(4, 4, true), Some(true));
+        assert_eq!(reassess(4, 5, false), Some(true));
     }
     fn setup() -> (Value, Value) {
         let mut policy = json!({});

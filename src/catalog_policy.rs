@@ -365,6 +365,97 @@ pub fn trace_order(producer: u64, latest: u64, collection: u64) -> bool {
     producer > 0 && producer <= latest && latest <= collection
 }
 
+pub enum Origin {
+    Trace,
+    Adoption,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result =>
+    ensures
+        (result == Some(Origin::Trace)) == (source@ == "trace"@),
+        (result == Some(Origin::Adoption)) == (source@ == "adoption"@),
+        result.is_none() == (source@ != "trace"@ && source@ != "adoption"@)
+))]
+pub fn origin(source: &str) -> Option<Origin> {
+    if source == "trace" {
+        Some(Origin::Trace)
+    } else if source == "adoption" {
+        Some(Origin::Adoption)
+    } else {
+        None
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result =>
+    ensures result == (requested && reported && repository && run && attempt && unit && !archive)
+))]
+pub fn live_trace(
+    requested: bool,
+    reported: bool,
+    repository: bool,
+    run: bool,
+    attempt: bool,
+    unit: bool,
+    archive: bool,
+) -> bool {
+    requested && reported && repository && run && attempt && unit && !archive
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result =>
+    ensures result == (requested && reported && asset && digest)
+))]
+pub fn adoption_identity(requested: bool, reported: bool, asset: bool, digest: bool) -> bool {
+    requested && reported && asset && digest
+}
+
+/// Unbound observations stay unreadable, including a mismatch on another subject.
+#[cfg_attr(verus_keep_ghost, verus_spec(result =>
+    ensures
+        result.0 == (identity && requested && reported &&
+            ((reader is Trace && state@ == "conflict"@) ||
+             (reader is Adoption && state@ == "mismatch"@))),
+        result.1 == (result.0 || (identity && requested && reported &&
+            ((reader is Trace && state@ == "observed"@) ||
+             (reader is Adoption && state@ == "adopted"@))))
+))]
+pub fn original_verdict(
+    reader: Origin,
+    state: &str,
+    identity: bool,
+    requested: bool,
+    reported: bool,
+) -> (bool, bool) {
+    if !identity || !requested || !reported {
+        return (false, false);
+    }
+    let (negative, positive) = match reader {
+        Origin::Trace => (state == "conflict", state == "observed"),
+        Origin::Adoption => (state == "mismatch", state == "adopted"),
+    };
+    (negative, negative || positive)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result =>
+    ensures result == (id@.len() > 0 && !taken)
+))]
+pub fn fresh_origin(id: &str, taken: bool) -> bool {
+    !id.is_empty() && !taken
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result =>
+    ensures
+        result.is_none() == (since > at),
+        (result == Some(true)) == (since < at || (since == at && withdrawn)),
+        (result == Some(false)) == (since == at && !withdrawn)
+))]
+pub fn reassess(since: u64, at: u64, withdrawn: bool) -> Option<bool> {
+    if since > at {
+        None
+    } else {
+        Some(since != at || withdrawn)
+    }
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(result =>
     ensures result == (count == 1 && !gap)
 ))]
