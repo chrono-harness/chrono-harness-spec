@@ -365,6 +365,82 @@ pub fn trace_order(producer: u64, latest: u64, collection: u64) -> bool {
     producer > 0 && producer <= latest && latest <= collection
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(result =>
+    ensures result == (schema && repository && run && attempt)
+))]
+pub fn run_identity(schema: bool, repository: bool, run: bool, attempt: bool) -> bool {
+    schema && repository && run && attempt
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result =>
+    ensures result == (unique && unit && job &&
+        (attempt matches Some(a) && 0 < a <= collection))
+))]
+pub fn producer_identity(
+    unique: bool,
+    unit: bool,
+    job: bool,
+    attempt: Option<u64>,
+    collection: u64,
+) -> bool {
+    let Some(a) = attempt else { return false };
+    unique && unit && job && a != 0 && a <= collection
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result =>
+    ensures result == (!requested || first || second)
+))]
+pub fn trace_input(requested: bool, first: bool, second: bool) -> bool {
+    !requested || first || second
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result =>
+    ensures result == ((unit || input) && (!filter_failure || (named && !passed)))
+))]
+pub fn selected_operation(
+    unit: bool,
+    input: bool,
+    filter_failure: bool,
+    named: bool,
+    passed: bool,
+) -> bool {
+    (unit || input) && (!filter_failure || (named && !passed))
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result =>
+    ensures result == (unique && row && pointer)
+))]
+pub fn standalone_failure(unique: bool, row: bool, pointer: bool) -> bool {
+    unique && row && pointer
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result =>
+    requires (!input && failure) ==> check.requires(()),
+    ensures
+        input ==> !result,
+        !input && !failure ==> result,
+        !input && failure ==> check.ensures((), result)
+))]
+pub fn without_operation<F: FnOnce() -> bool>(input: bool, failure: bool, check: F) -> bool {
+    !input && (!failure || check())
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result =>
+    ensures result == (attempt && !unit && digest && request && job && !collection && !manifest && empty)
+))]
+pub fn standalone_identity(
+    attempt: bool,
+    unit: bool,
+    digest: bool,
+    request: bool,
+    job: bool,
+    collection: bool,
+    manifest: bool,
+    empty: bool,
+) -> bool {
+    attempt && !unit && digest && request && job && !collection && !manifest && empty
+}
+
 pub enum Origin {
     Trace,
     Adoption,
