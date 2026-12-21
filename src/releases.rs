@@ -1,8 +1,9 @@
 use crate::catalog::{Catalogs, FixedCatalogReader, GitCatalogReader, PREFIX, valid_tag};
 use crate::release_policy::{
-    adoption_mismatch, adoption_state, bound_execution, execution_identity, historical_source,
-    inherited_declaration, preview_positions, publication_case, published_identity,
-    tag_destination, unique_match, version_destination,
+    adoption_mismatch, adoption_state, bound_execution, execution_identity, historical_coverage,
+    historical_source, inherited_declaration, preview_positions, publication_case,
+    published_identity, record_declaration, release_source, tag_destination, unique_match,
+    version_destination,
 };
 use percent_encoding::percent_decode_str;
 use serde_json::{Value, json};
@@ -249,7 +250,7 @@ fn prerelease(tag: &str) -> bool {
     preview_positions(tag.find('-'), tag.find('+'))
 }
 
-// verus-boundary 3951cf55f73f55c591c25bb09ca4b0275e18ce9d92cd6a5c78920b15569bfcbd Projects validated JSON rows in input order, applies inherited_declaration, and replaces inherited rows with exact tag rows by requirement ID.
+// verus-boundary 49e810727ef86702702d891f89227db9e39bd81e83d992f93be212a565faf28f Map each requirement to its first slot or the current length for record_declaration and supply validated tag comparisons to inherited_declaration.
 fn declarations<'a>(catalog: &'a Value, tag: &str) -> Vec<&'a Value> {
     let rows = catalog["deliveries"].as_array().expect("validated catalog");
     let mut selected = Vec::new();
@@ -257,11 +258,7 @@ fn declarations<'a>(catalog: &'a Value, tag: &str) -> Vec<&'a Value> {
     let mut add = |row: &'a Value| {
         let id = row["requirement"].as_str().expect("validated delivery");
         let index = *positions.entry(id).or_insert(selected.len());
-        if index == selected.len() {
-            selected.push(row);
-        } else {
-            selected[index] = row;
-        }
+        record_declaration(&mut selected, index, row);
     };
     let preview = prerelease(tag);
     if preview {
@@ -278,7 +275,7 @@ fn declarations<'a>(catalog: &'a Value, tag: &str) -> Vec<&'a Value> {
     selected
 }
 
-// verus-boundary 4598feb21e598a87ec695fdb0931d9b5090f493d74d0b3de2919c1607bbe9fc6 Builds JSON from published_identity, publication_case, historical_source and tag_destination using fields of the original GitHub and catalog documents.
+// verus-boundary 9819065b5d69bfb7d4f55aad00e177c2d4f8086db6808efb8e4708d8ac5462b0 Read publication fields and catalog rows for release_source, published_identity, historical_source, historical_coverage and tag_destination.
 fn evaluate(
     repo: &str,
     current: &Value,
@@ -313,7 +310,7 @@ fn evaluate(
         .map(|v| v.as_str().ok_or("malformed release source"))
         .transpose()?
         .unwrap_or("");
-    let fresh_source = !crate::catalog::valid_oid(source) || source == commit;
+    let fresh_source = release_source(crate::catalog::valid_oid(source), source, commit);
     if !published_identity(
         public["tag_name"] == tag,
         percent_decode_str(url).decode_utf8_lossy() == expected,
@@ -348,11 +345,7 @@ fn evaluate(
                     _ => {}
                 }
             }
-            report["coverage"] = json!(if changes.is_empty() {
-                "unknown"
-            } else {
-                "historical-records"
-            });
+            report["coverage"] = json!(historical_coverage(changes.len()));
             report["changes"] = json!(changes);
         }
         Snapshot::Catalog(catalog) => {

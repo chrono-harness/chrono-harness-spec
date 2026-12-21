@@ -147,6 +147,42 @@ pub fn inherited_declaration(preview: bool, stable_target: bool, historical: boo
     preview && stable_target && !historical
 }
 
+/// An exact preview declaration replaces the inherited row in its original slot.
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    requires index <= old(rows).len(),
+    ensures final(rows)@ == if index == old(rows).len() {
+        old(rows)@.push(row)
+    } else {
+        old(rows)@.update(index as int, row)
+    }
+))]
+pub fn record_declaration<T>(rows: &mut Vec<T>, index: usize, row: T) {
+    if index == rows.len() {
+        rows.push(row);
+    } else {
+        rows[index] = row;
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result =>
+    ensures result == (!pinned || source@ == commit@)
+))]
+pub fn release_source(pinned: bool, source: &str, commit: &str) -> bool {
+    !pinned || source == commit
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(label =>
+    ensures (label@ == "historical-records"@) == (count > 0),
+        (label@ == "unknown"@) == (count == 0)
+))]
+pub fn historical_coverage(count: usize) -> &'static str {
+    if count == 0 {
+        "unknown"
+    } else {
+        "historical-records"
+    }
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(out =>
     ensures (out == 2) == public, (out == 1) == (!public && present),
             (out == 0) == (!public && !present)
