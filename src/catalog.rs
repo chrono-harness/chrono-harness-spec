@@ -401,7 +401,7 @@ pub struct Catalogs<'a> {
     reader: &'a dyn FixedCatalogReader,
 }
 impl<'a> Catalogs<'a> {
-    // verus-boundary 36da3613767cb274e5646b7a1eb602899f23b017c7486e9bdada561bb1c4f1e2 Decodes the entry's reader selection, host locales, repository pins and catalog overrides.
+    // verus-boundary 767f47e2a46c4561605876e2973f537ab5c9c4c5e5779579ebfe55328625b3c6 Decodes index entries, passing pins, host locales and overrides to accepts_pin, host_locale and new_definition.
     pub fn open(
         folder: &Path,
         checkouts: Option<&Path>,
@@ -441,10 +441,11 @@ impl<'a> Catalogs<'a> {
                 .as_object()
                 .ok_or("expected hosts object in sources.json")?
             {
-                if !pins.contains_key(repo) || !matches!(locale.as_str(), Some("zh-CN" | "en")) {
+                let locale = locale.as_str().unwrap_or("");
+                if !policy::host_locale(pins.contains_key(repo), locale) {
                     return Err(format!("unbound host or invalid locale for {repo}"));
                 }
-                hosts.insert(repo.clone(), locale.as_str().unwrap().to_owned());
+                hosts.insert(repo.clone(), locale.to_owned());
             }
         }
         let mut overrides = BTreeMap::new();
@@ -486,28 +487,29 @@ impl<'a> Catalogs<'a> {
             Some(checkouts.join(repo.strip_prefix(PREFIX)?))
         }
     }
-    // verus-boundary 5d897afe293fb49512cdd5b2644055dcaaf25cb6f9ce3801059a03023a534d5b Reads the selected candidate file or fixed repository revision and passes its bytes to parse_catalog with source context.
+    // verus-boundary 1deba4d8987d0caf9fbf3a556b78a689adf6455dbc48ee987f9a19bffb3be974 Reads only the file or revision selected by catalog_source and passes its bytes and origin to parse_catalog.
     fn read_document(&self, repo: &str) -> Result<Value> {
+        use policy::CatalogSource;
         let checkout = self.checkout(repo);
-        let (bytes, source) = if repo == MAIN || self.candidates.contains_key(repo) {
-            let path = self
-                .candidates
-                .get(repo)
-                .cloned()
-                .unwrap_or_else(|| self.folder.join("catalog.json"));
-            (
-                fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?,
+        let source = policy::catalog_source(
+            repo == MAIN,
+            self.candidates.get(repo),
+            self.pins.get(repo).map(String::as_str),
+        )
+        .ok_or_else(|| format!("unknown product {repo}"))?;
+        let local = |path: &Path| -> Result<_> {
+            Ok((
+                fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?,
                 path.display().to_string(),
-            )
-        } else {
-            let sha = self
-                .pins
-                .get(repo)
-                .ok_or_else(|| format!("unknown product {repo}"))?;
-            (
+            ))
+        };
+        let (bytes, source) = match source {
+            CatalogSource::Candidate(path) => local(path)?,
+            CatalogSource::Entry => local(&self.folder.join("catalog.json"))?,
+            CatalogSource::Pinned(sha) => (
                 self.reader.read(repo, sha, checkout.as_deref())?,
                 format!("{repo}@{sha}:spec/catalog.json"),
-            )
+            ),
         };
         parse_catalog(&bytes, repo, false, checkout.as_deref(), self.reader)
             .map_err(|e| format!("{source}: {e}"))
