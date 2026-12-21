@@ -1,5 +1,9 @@
 //! Read original CI records without replaying producers or following arbitrary paths.
 use crate::catalog::{Catalogs, Result, unique_json, valid_oid};
+use crate::catalog_policy::{
+    TraceContract, TraceSource, archive_state, first_difference, independent_report,
+    terminal_process, trace_source,
+};
 use crate::concepts;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -73,22 +77,12 @@ fn row<'a>(list: &'a Value, unit: &str, source: &str) -> Result<(usize, &'a Valu
     Ok(hit)
 }
 
-// verus-boundary 58c1edadcd0b15a394acfa0795cc4ca85f07ad75b79f392e499acabf1c78cd5e Compares the two supplied files to a manifest digest and locates the first differing byte.
+// verus-boundary fdb65a75fa530ce194b3f6b643f65a81afe9ac2f510962a4f71f137dc6324146 Hash supplied bytes and serialize first_difference and archive_state with the manifest digest.
 fn compare(original: &[u8], copy: &[u8], expected: &Value) -> Value {
     let a = sha(original);
     let b = sha(copy);
-    let first = if original == copy {
-        None
-    } else {
-        Some(
-            original
-                .iter()
-                .zip(copy)
-                .position(|(x, y)| x != y)
-                .unwrap_or(original.len().min(copy.len())),
-        )
-    };
-    json!({"state":if first.is_none() && expected==&a {"equal"}else{"conflict"},
+    let first = first_difference(original, copy);
+    json!({"state":archive_state(first, expected == &a),
            "expected":expected,"original_sha256":a,"copy_sha256":b,
            "original_bytes":original.len(),"copy_bytes":copy.len(),"first_difference":first})
 }
@@ -315,31 +309,27 @@ pub fn query(catalogs: &mut Catalogs<'_>, opts: &Options) -> Result<Value> {
     )
 }
 
-// verus-boundary 6a614af02f7a0b3440019012851877ee2b7a8d56448aa03020c67d6ab5d54d7f Projects CI collection and standalone process fields with contract-specific JSON pointers and verified attempt ordering.
+// verus-boundary 97d5eec71ac1ee4a4505a5880edd5b8fae381462bbb7453bd4feb7898c07386c Decode units and operations for trace_source, trace_order, terminal_process and independent_report and retain the original JSON pointers.
 fn assess(contract: &str, trace: &Value) -> Value {
     let unknown = |reason: &str| json!({"state":"unknown","reason":reason});
-    if !matches!(contract, "report-bytes/v1" | "attempts/v1" | "process/v1") {
-        return unknown("unsupported evidence contract");
-    }
-    if trace.get("state").is_some() {
-        return match (contract, trace["state"].as_str()) {
-            ("report-bytes/v1", Some("equal")) => {
-                json!({"state":"observed","source":"/trace/comparison","scope":"supplied bytes only"})
-            }
-            ("report-bytes/v1", Some("conflict")) => {
-                json!({"state":"conflict","source":"/trace/comparison"})
-            }
-            _ => unknown("archive does not establish this observation"),
-        };
-    }
-    if trace["status"] != "resolved" {
-        return unknown("see trace.diagnostics");
-    }
     let standalone = trace["standalone"].is_object();
-    let units = if standalone {
-        if contract != "process/v1" {
-            return unknown("standalone report has no collection");
+    let source = match trace_source(
+        contract,
+        trace.get("state").is_some(),
+        trace["state"].as_str().unwrap_or_default(),
+        trace["status"] == "resolved",
+        standalone,
+    ) {
+        Err(reason) => return unknown(reason),
+        Ok(TraceSource::ArchiveMatch) => {
+            return json!({"state":"observed","source":"/trace/comparison","scope":"supplied bytes only"});
         }
+        Ok(TraceSource::ArchiveConflict) => {
+            return json!({"state":"conflict","source":"/trace/comparison"});
+        }
+        Ok(TraceSource::Live(source)) => source,
+    };
+    let units = if standalone {
         std::slice::from_ref(trace)
     } else if let Some(list) = trace["units"].as_array().filter(|l| !l.is_empty()) {
         list
@@ -353,8 +343,8 @@ fn assess(contract: &str, trace: &Value) -> Value {
         } else {
             format!("/trace/units/{i}")
         };
-        match contract {
-            "attempts/v1" => {
+        match source {
+            TraceContract::Attempts => {
                 let (Some(p), Some(l), Some(c)) = (
                     u["attempt"].as_u64(),
                     u["latest_job_attempt"].as_u64(),
@@ -367,35 +357,33 @@ fn assess(contract: &str, trace: &Value) -> Value {
                 }
                 sources.push(path);
             }
-            "process/v1" => {
+            TraceContract::Process => {
                 for (j, op) in u["operations"].as_array().into_iter().flatten().enumerate() {
                     let p = &op["process"];
-                    if p["state"] == "observed"
-                        && op["operation"].is_string()
-                        && p["declared_stdin_sha256"].is_string()
-                        && (p["exit_code"].is_number()
-                            || p["exit_signal"].is_number()
-                            || p["failure_code"].is_string())
-                    {
+                    if terminal_process(
+                        p["state"] == "observed",
+                        op["operation"].is_string(),
+                        p["declared_stdin_sha256"].is_string(),
+                        p["exit_code"].is_number(),
+                        p["exit_signal"].is_number(),
+                        p["failure_code"].is_string(),
+                    ) {
                         sources.push(format!("{path}/operations/{j}/process"));
                     }
                 }
             }
-            _ => {
-                if u["report_bytes_equal"] == false
-                    || u["original_report_sha256"].is_string()
-                        && u["original_report_sha256"] != u["report_sha256"]
-                {
+            TraceContract::Bytes => match independent_report(
+                u["report_bytes_equal"].as_bool(),
+                u["original_report_sha256"].is_string(),
+                u["report_sha256"].is_string(),
+                u["original_report_sha256"] == u["report_sha256"],
+            ) {
+                Some(false) => {
                     return json!({"state":"conflict","source":format!("{path}/original_report_sha256")});
                 }
-                if u["report_bytes_equal"] != true
-                    || !u["report_sha256"].is_string()
-                    || u["original_report_sha256"] != u["report_sha256"]
-                {
-                    return unknown(&format!("{path}: missing independent original"));
-                }
-                sources.push(format!("{path}/report_bytes_equal"));
-            }
+                None => return unknown(&format!("{path}: missing independent original")),
+                Some(true) => sources.push(format!("{path}/report_bytes_equal")),
+            },
         }
     }
     if sources.is_empty() {
@@ -645,6 +633,50 @@ mod tests {
         assert_eq!(compare(b"abc", b"axc", &wanted)["first_difference"], 1);
         assert_eq!(compare(b"abc", b"ab", &wanted)["first_difference"], 2);
         assert_eq!(compare(b"ab", b"ab", &wanted)["state"], "conflict");
+        assert_eq!(compare(b"", b"", &json!(sha(b"")))["state"], "equal");
+        assert_eq!(compare(b"", b"a", &wanted)["first_difference"], 0);
+        assert_eq!(compare(b"ab", b"abc", &wanted)["first_difference"], 2);
+        assert_eq!(compare(b"abc", b"xbz", &wanted)["first_difference"], 0);
+    }
+    #[test]
+    fn original_digest_and_independent_equality_are_both_required() {
+        let observed =
+            json!({"report_bytes_equal":true,"original_report_sha256":"d","report_sha256":"d"});
+        let state = |unit: Value| {
+            assess(
+                "report-bytes/v1",
+                &json!({"status":"resolved","units":[unit]}),
+            )["state"]
+                .clone()
+        };
+        assert_eq!(state(observed.clone()), "observed");
+        for (field, value, expected) in [
+            ("original_report_sha256", Value::Null, "unknown"),
+            ("original_report_sha256", json!("other"), "conflict"),
+            ("report_bytes_equal", Value::Null, "unknown"),
+            ("report_bytes_equal", json!(false), "conflict"),
+        ] {
+            let mut unit = observed.clone();
+            unit[field] = value;
+            assert_eq!(state(unit), expected);
+        }
+    }
+    #[test]
+    fn a_declaration_without_a_terminal_result_is_unknown() {
+        let mut trace = json!({"status":"resolved","standalone":{},
+            "operations":[{"operation":"build","process":{"state":"observed","declared_stdin_sha256":"d"}}]});
+        assert_eq!(assess("process/v1", &trace)["state"], "unknown");
+        for (field, value) in [
+            ("exit_code", json!(0)),
+            ("exit_signal", json!(2)),
+            ("failure_code", json!("timeout")),
+        ] {
+            trace["operations"][0]["process"][field] = value;
+            assert_eq!(assess("process/v1", &trace)["state"], "observed");
+            assert_eq!(assess("attempts/v1", &trace)["state"], "unknown");
+            assert_eq!(assess("report-bytes/v1", &trace)["state"], "unknown");
+            trace["operations"][0]["process"][field] = Value::Null;
+        }
     }
     #[test]
     fn missing_production_fields_cannot_be_inferred_from_a_job() {
