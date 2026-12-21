@@ -464,6 +464,141 @@ pub fn trace_registered(count: usize, gap: bool) -> bool {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(result =>
+    ensures
+        result.is_none() == (original@ =~= copy@),
+        result matches Some(i) ==> i <= original.len() && i <= copy.len()
+            && (forall|j:int| 0 <= j < i ==> #[trigger] original@[j] == copy@[j])
+            && (if i < original.len() && i < copy.len() {
+                original@[i as int] != copy@[i as int]
+            } else { original.len() != copy.len() })
+))]
+pub fn first_difference(original: &[u8], copy: &[u8]) -> Option<usize> {
+    let mut i = 0;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant i <= original.len(), i <= copy.len(),
+            forall|j:int| 0 <= j < i ==> #[trigger] original@[j] == copy@[j],
+        decreases original.len() - i
+    ))]
+    while i < original.len() && i < copy.len() {
+        if original[i] != copy[i] {
+            return Some(i);
+        }
+        i += 1;
+    }
+    if original.len() == copy.len() {
+        None
+    } else {
+        Some(i)
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(state =>
+    ensures
+        (state@ == "equal"@) == (first.is_none() && published),
+        (state@ == "conflict"@) == (first.is_some() || !published)
+))]
+pub fn archive_state(first: Option<usize>, published: bool) -> &'static str {
+    if first.is_none() && published {
+        "equal"
+    } else {
+        "conflict"
+    }
+}
+
+pub enum TraceSource {
+    ArchiveMatch,
+    ArchiveConflict,
+    Live(TraceContract),
+}
+
+pub enum TraceContract {
+    Attempts,
+    Process,
+    Bytes,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result =>
+    ensures
+        (result == Ok(TraceSource::ArchiveMatch)) ==
+            (contract@ == "report-bytes/v1"@ && archive && state@ == "equal"@),
+        (result == Ok(TraceSource::ArchiveConflict)) ==
+            (contract@ == "report-bytes/v1"@ && archive && state@ == "conflict"@),
+        (result == Ok(TraceSource::Live(TraceContract::Attempts))) ==
+            (!archive && resolved && !standalone && contract@ == "attempts/v1"@),
+        (result == Ok(TraceSource::Live(TraceContract::Bytes))) ==
+            (!archive && resolved && !standalone && contract@ == "report-bytes/v1"@),
+        (result == Ok(TraceSource::Live(TraceContract::Process))) ==
+            (!archive && resolved && contract@ == "process/v1"@)
+))]
+pub fn trace_source(
+    contract: &str,
+    archive: bool,
+    state: &str,
+    resolved: bool,
+    standalone: bool,
+) -> Result<TraceSource, &'static str> {
+    let bytes = contract == "report-bytes/v1";
+    let process = contract == "process/v1";
+    if !bytes && !process && contract != "attempts/v1" {
+        return Err("unsupported evidence contract");
+    }
+    if archive {
+        return if bytes && state == "equal" {
+            Ok(TraceSource::ArchiveMatch)
+        } else if bytes && state == "conflict" {
+            Ok(TraceSource::ArchiveConflict)
+        } else {
+            Err("archive does not establish this observation")
+        };
+    }
+    if !resolved {
+        Err("see trace.diagnostics")
+    } else if process {
+        Ok(TraceSource::Live(TraceContract::Process))
+    } else if standalone {
+        Err("standalone report has no collection")
+    } else if bytes {
+        Ok(TraceSource::Live(TraceContract::Bytes))
+    } else {
+        Ok(TraceSource::Live(TraceContract::Attempts))
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result =>
+    ensures result == (observed && operation && declared && (code || signal || failure))
+))]
+pub fn terminal_process(
+    observed: bool,
+    operation: bool,
+    declared: bool,
+    code: bool,
+    signal: bool,
+    failure: bool,
+) -> bool {
+    observed && operation && declared && (code || signal || failure)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result =>
+    ensures
+        (result == Some(false)) == (equal == Some(false) || (original && !same)),
+        (result == Some(true)) == (equal == Some(true) && published && same)
+))]
+pub fn independent_report(
+    equal: Option<bool>,
+    original: bool,
+    published: bool,
+    same: bool,
+) -> Option<bool> {
+    if equal == Some(false) || (original && !same) {
+        Some(false)
+    } else if equal == Some(true) && published && same {
+        Some(true)
+    } else {
+        None
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result =>
     ensures result == (version == 2 || allow_v1 && version == 1)
 ))]
 pub fn catalog_schema(version: u64, allow_v1: bool) -> bool {
