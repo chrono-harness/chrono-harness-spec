@@ -1,6 +1,9 @@
 use super::{Result, Snapshot};
 use crate::catalog::{CatalogError, FixedCatalogReader, parse_catalog, valid_oid, valid_tag};
-use crate::release_policy::{absent_release, tag_target, tree_entry, use_inline_blob};
+use crate::release_policy::{
+    absent_release, catalog_blob, catalog_gaps, published_commit, query_errors_clear, tag_target,
+    tree_entry, use_inline_blob,
+};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::Value;
 use sha1::{Digest, Sha1};
@@ -192,7 +195,7 @@ pub(super) fn list(gh: &dyn Github, repo: &str) -> Result<BTreeMap<String, Value
     Ok(releases)
 }
 
-// verus-boundary 99ccef9976a683299e8182e525a7afdc444a64286d391a038b21034a2cf43b5b Submits grouped GitHub GraphQL object queries and maps each alias back to the requested Git expression.
+// verus-boundary af512567788ce6eb9cfcf7bf76c21bb9a05aec8c7d0bc3f2ba75be29804e90ca Decodes each GraphQL batch, applies query_errors_clear and maps required aliases to their Git expressions.
 fn objects(
     gh: &dyn Github,
     repo: &str,
@@ -229,7 +232,7 @@ fn objects(
         let doc: Value = serde_json::from_slice(&bytes)
             .map_err(|e| format!("{repo}: invalid GitHub response: {e}"))?;
         if let Some(errors) = doc.get("errors") {
-            if !errors.is_null() && !errors.as_array().is_some_and(Vec::is_empty) {
+            if !query_errors_clear(errors.is_null(), errors.as_array().map(Vec::len)) {
                 return Err(format!("{repo}: GitHub object query errors: {errors}"));
             }
         }
@@ -247,13 +250,18 @@ fn objects(
     Ok(result)
 }
 
-// verus-boundary 1f7852c4604a3f1eef80669428baa70ca3f9e3a42be8f4b38ee0dedf130197c2 Resolves GitHub tag, tree and blob objects, then applies use_inline_blob to read each unique catalog payload once.
+pub(super) struct PublishedSnapshots {
+    pub by_tag: BTreeMap<String, (String, Snapshot)>,
+    pub missing_catalogs: usize,
+}
+
+// verus-boundary 8c8a4e7395897bcb9a1ecfbc3fb68584089cf45c8438de096461e3e1c3fd451b Decodes GitHub objects and indexes one tree per commit for catalog_gaps. Uses published_commit, catalog_blob and use_inline_blob to bind each payload.
 pub(super) fn published_snapshots(
     gh: &dyn Github,
     reader: &dyn FixedCatalogReader,
     repo: &str,
     releases: &BTreeMap<String, Value>,
-) -> Result<BTreeMap<String, (String, Snapshot)>> {
+) -> Result<PublishedSnapshots> {
     let refs: BTreeMap<_, _> = releases
         .iter()
         .filter(|(_, r)| r["draft"] == false)
@@ -265,7 +273,7 @@ pub(super) fn published_snapshots(
         let obj = &nodes[&expr];
         let oid = obj["oid"]
             .as_str()
-            .filter(|id| valid_oid(id) && obj["__typename"] == "Commit")
+            .filter(|id| published_commit(obj["__typename"] == "Commit", valid_oid(id)))
             .ok_or_else(|| format!("{repo}: {tag} does not resolve to a commit"))?;
         commits.insert(tag.clone(), oid.to_owned());
     }
@@ -275,6 +283,7 @@ pub(super) fn published_snapshots(
         commits.values().map(|c| format!("{c}:spec")).collect(),
         "... on Tree{entries{name mode oid}}",
     )?;
+    let distinct_commits = trees.len();
     let mut ids = BTreeMap::new();
     for (expr, tree) in trees {
         if tree.is_null() {
@@ -299,6 +308,9 @@ pub(super) fn published_snapshots(
             }
         }
     }
+    // Count per commit before deduplicating blob IDs or expanding results per tag.
+    let missing_catalogs = catalog_gaps(distinct_commits, ids.len())
+        .ok_or("more catalog entries than published commits")?;
     let blobs = objects(
         gh,
         repo,
@@ -307,7 +319,10 @@ pub(super) fn published_snapshots(
     )?;
     let mut catalogs = BTreeMap::new();
     for (oid, obj) in blobs {
-        if obj["__typename"] != "Blob" || obj["oid"] != oid {
+        if !obj["oid"]
+            .as_str()
+            .is_some_and(|id| catalog_blob(obj["__typename"] == "Blob", id, &oid))
+        {
             return Err(format!("{repo}: missing catalog blob {oid}"));
         }
         let text = obj["text"].as_str();
@@ -318,7 +333,7 @@ pub(super) fn published_snapshots(
         };
         catalogs.insert(oid.clone(), decode(reader, repo, &oid, &raw)?);
     }
-    Ok(commits
+    let by_tag = commits
         .into_iter()
         .map(|(tag, commit)| {
             let snap = ids
@@ -328,5 +343,9 @@ pub(super) fn published_snapshots(
                 .unwrap_or(Snapshot::Absent);
             (tag, (commit, snap))
         })
-        .collect())
+        .collect();
+    Ok(PublishedSnapshots {
+        by_tag,
+        missing_catalogs,
+    })
 }

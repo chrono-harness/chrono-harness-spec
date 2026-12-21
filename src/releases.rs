@@ -410,7 +410,7 @@ fn release(
     )
 }
 
-// verus-boundary 7fc1a05a93adf7efddd0a23663c39c974b724a495a8a4f52b38c3bbb3d8b0efc Visits GitHub releases and parsed catalog snapshots and projects each requirement using version_destination into the output arrays.
+// verus-boundary 4d3d029ee53f9176b280fd69aabf3744bf0ade9079cb1a14cd9d5310d0326626 Projects the per-commit gap count and uses version_destination for per-tag reports decoded from validated catalogs.
 fn versions(
     gh: &dyn Github,
     reader: &dyn FixedCatalogReader,
@@ -432,7 +432,6 @@ fn versions(
     let mut known = contains_feature(current, feature);
     let mut versions = Vec::new();
     let mut unverified = Vec::new();
-    let mut missing_catalog = 0;
     let tags: BTreeSet<_> = targets
         .iter()
         .copied()
@@ -440,14 +439,13 @@ fn versions(
         .collect();
     for tag in tags {
         let (commit, snapshot) = snapshots
+            .by_tag
             .get(tag)
             .map(|(c, s)| (Some(c.as_str()), s))
             .unwrap_or((None, &Snapshot::Absent));
         let mut report = evaluate(repo, current, tag, releases.get(tag), commit, snapshot)?;
-        match snapshot {
-            Snapshot::Catalog(catalog) => known |= contains_feature(catalog, feature),
-            Snapshot::Absent if commit.is_some() => missing_catalog += 1,
-            _ => {}
+        if let Snapshot::Catalog(catalog) = snapshot {
+            known |= contains_feature(catalog, feature);
         }
         for field in ["changes", "plans", "declarations"] {
             if let Some(rows) = report.get_mut(field).and_then(Value::as_array_mut) {
@@ -472,7 +470,7 @@ fn versions(
         ));
     }
     Ok(
-        json!({"requirement":feature,"declarations":declarations,"versions":versions,"releases_without_catalog":missing_catalog,"unverified_releases":unverified}),
+        json!({"requirement":feature,"declarations":declarations,"versions":versions,"releases_without_catalog":snapshots.missing_catalogs,"unverified_releases":unverified}),
     )
 }
 
