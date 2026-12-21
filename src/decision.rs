@@ -1,6 +1,6 @@
 //! Decide within the caller's explicit finite scope. Never executes a proposed action.
 use crate::catalog::Result;
-use crate::catalog_policy::{self, Premise, can_stop};
+use crate::catalog_policy::{self, Premise, TableDecision};
 use crate::evidence::{self, file, name};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -18,7 +18,7 @@ pub struct Options {
     evidence: evidence::Options,
 }
 
-// verus-boundary 7a7740d28bba88439900db912d1873562aa9cf130568f631d8040ee988747526 Loads the receiver assessment, selected decision input and external measurement window.
+// verus-boundary a74b5dfa19489d516fb5b4cebd6ec5a38bc702bf1b07404219938efd84ceb427 Load assessment and files and dispatch by JSON shape. Only joint rules expose opportunity.
 pub fn query(catalogs: &mut crate::catalog::Catalogs<'_>, opts: &Options) -> Result<Value> {
     let assessment = evidence::query(catalogs, &opts.evidence)?;
     let case = file(&opts.case)?;
@@ -26,7 +26,7 @@ pub fn query(catalogs: &mut crate::catalog::Catalogs<'_>, opts: &Options) -> Res
     let mut answer = if case.get("rules").is_some() {
         joint(&case, &window, &assessment)?
     } else {
-        let mut comparison = decide(&case, &window, &assessment["claims"])?;
+        let mut comparison = decide(&case, &window, &assessment["claims"], false)?;
         comparison["scope_source"] = json!("caller-table");
         comparison
     };
@@ -34,7 +34,7 @@ pub fn query(catalogs: &mut crate::catalog::Catalogs<'_>, opts: &Options) -> Res
     Ok(answer)
 }
 
-// verus-boundary 0ff84adf98607c383b3ab2ed372a2c7f816198be7c9de2fab7329eadbaea500a Decodes JSON claims, risk and costs, maps names to first_rule slots and renders the joint table and witnesses.
+// verus-boundary 085f554b7d9b91ae79eac94ebf031e3c1d505fec7055b4bd1b3ae10d4372bef9 Decode JSON claims, risks and costs, map names to first_rule slots, enumerate outcomes and format the joint report.
 fn joint(case: &Value, window: &Value, assessment: &Value) -> Result<Value> {
     let goal = name(case, "goal")?;
     let owner = name(case, "owner")?;
@@ -170,7 +170,7 @@ fn joint(case: &Value, window: &Value, assessment: &Value) -> Result<Value> {
         outcomes.push(json!({"facts":facts,"prefer":preferences[index]}));
     }
     let table = json!({"goal":goal,"owner":owner,"workload":workload,"closed":true,"domains":domains,"actions":actions,"outcomes":outcomes,"cost_ms":costs});
-    let mut result = decide(&table, window, claims)?;
+    let mut result = decide(&table, window, claims, true)?;
     result["policy"] = case.clone();
     result["scope_sha256"] = json!(digest);
     result["scope_source"] = json!("receiver-grant");
@@ -185,10 +185,6 @@ fn joint(case: &Value, window: &Value, assessment: &Value) -> Result<Value> {
         .filter(|k| result["action"] != k.as_str())
         .collect();
     result["alternatives"] = json!(discarded);
-    if result["decision"] == "acquire" {
-        let cost = result["witness"]["cost_ms"].as_u64().unwrap();
-        result["opportunity"] = json!({"cost_ms":cost,"remaining_after_ms":budget-cost});
-    }
     Ok(result)
 }
 
@@ -209,8 +205,8 @@ fn strings(v: &Value) -> Result<Vec<&str>> {
     Ok(ordered)
 }
 
-// verus-boundary fbf38f05e6765ffc1604044f1ad24fcdcf2657932e763e901b00de398c6968e4 Native JSON and ordered maps provide outcomes and raw cost observations to can_stop, prefer_witness and affordable. Enumeration and witness construction remain native.
-fn decide(case: &Value, window: &Value, claims: &Value) -> Result<Value> {
+// verus-boundary 82f78236bcd62a647a4c1345f41a22fe57f8af62acdbbece944cf8532a6a5e26 JSON and ordered maps feed table_decision, prefer_witness and acquisition_balance. Enumeration, witness construction and rendering remain native.
+fn decide(case: &Value, window: &Value, claims: &Value, opportunity: bool) -> Result<Value> {
     let goal = name(case, "goal")?;
     let owner = name(case, "owner")?;
     let workload = name(case, "workload")?;
@@ -269,12 +265,22 @@ fn decide(case: &Value, window: &Value, claims: &Value) -> Result<Value> {
             return Err("duplicate outcome".into());
         }
     }
-    let covered = case["closed"] == true && expected == rows.len();
     let choices: Vec<_> = rows.values().map(|a| a.map_or(0, |k| allowed[k])).collect();
+    let budget = window["remaining_ms"].as_u64().unwrap_or(0);
+    let comparable = window["status"] == "comparable";
+    let same_work = window["workload"] == workload;
+    let decision = catalog_policy::table_decision(
+        case["closed"] == true,
+        expected,
+        &choices,
+        comparable,
+        same_work,
+        budget,
+    );
     let mut output = json!({"goal":goal,"owner":owner,"policy":case,"window":window,
         "expected":expected,"observed":rows.len(),"blocked":blocked,"decision":"hold",
         "reopen_on":["scope","evidence","window","preferences"]});
-    if !covered {
+    if matches!(decision, TableDecision::Incomplete) {
         output["reason"] = json!("incomplete scope");
         return Ok(output);
     }
@@ -294,16 +300,11 @@ fn decide(case: &Value, window: &Value, claims: &Value) -> Result<Value> {
                 json!({"facts":changed,"from":first,"to":other,"choices":[action,second]});
         }
     }
-    let budget = window["remaining_ms"].as_u64().unwrap_or(0);
-    if !crate::catalog_policy::usable_window(
-        window["status"] == "comparable",
-        window["workload"] == workload,
-        budget,
-    ) {
+    if matches!(decision, TableDecision::Unusable) {
         output["reason"] = json!("incomparable or exhausted budget");
         return Ok(output);
     }
-    if can_stop(covered, expected, &choices) {
+    if matches!(decision, TableDecision::Stop) {
         output["decision"] = json!("stop");
         output["action"] = json!(rows.values().next().unwrap());
         output["reason"] = json!("same admissible first choice in every outcome");
@@ -328,13 +329,14 @@ fn decide(case: &Value, window: &Value, claims: &Value) -> Result<Value> {
     if let Some((cost, witness)) = best {
         output["reason"] = json!("preferred action depends on unresolved facts");
         output["witness"] = witness;
-        if crate::catalog_policy::affordable(
-            window["status"] == "comparable",
-            window["workload"] == workload,
-            budget,
-            cost.unwrap_or(0),
-        ) {
+        let cost = cost.unwrap_or(0);
+        if let Some(balance) =
+            catalog_policy::acquisition_balance(comparable, same_work, budget, cost)
+        {
             output["decision"] = json!("acquire");
+            if opportunity {
+                output["opportunity"] = json!({"cost_ms":cost,"remaining_after_ms":balance});
+            }
         }
     } else {
         output["reason"] = json!("no admissible action");
@@ -345,6 +347,11 @@ fn decide(case: &Value, window: &Value, claims: &Value) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::catalog_policy::can_stop;
+
+    fn decide(case: &Value, window: &Value, claims: &Value) -> Result<Value> {
+        super::decide(case, window, claims, false)
+    }
     #[test]
     fn authorization_and_complete_choices_are_indispensable() {
         use crate::catalog_policy::{affordable, scope_authorized};
@@ -487,6 +494,17 @@ mod tests {
         assert_eq!(result["expected"], 4);
         assert_eq!(result["witness"]["fact"], "b");
         assert_eq!(result["joint"]["facts"], json!(["a", "b"]));
+        assert_eq!(
+            result["opportunity"],
+            json!({"cost_ms":2,"remaining_after_ms":1})
+        );
+        window["remaining_ms"] = json!(2);
+        let exact = joint(&case, &window, &policy(&case)).unwrap();
+        assert_eq!(exact["opportunity"]["remaining_after_ms"], 0);
+        window["remaining_ms"] = json!(1);
+        let short = joint(&case, &window, &policy(&case)).unwrap();
+        assert_eq!(short["decision"], "hold");
+        assert!(short.get("opportunity").is_none());
         window["remaining_ms"] = json!(0);
         assert_eq!(
             joint(&case, &window, &policy(&case)).unwrap()["decision"],
@@ -544,6 +562,34 @@ mod tests {
         }
     }
     #[test]
+    fn incomplete_scope_precedes_budget_and_stop_requires_an_admissible_choice() {
+        let claims = json!({"verified":{"reusable":true}});
+        let mut table = sample(0);
+        let valid = json!({"status":"comparable","workload":"pair","remaining_ms":5});
+        table["closed"] = json!(false);
+        for window in [&json!({}), &valid] {
+            let output = decide(&table, window, &claims).unwrap();
+            assert_eq!(output["reason"], "incomplete scope");
+            assert!(output.get("common").is_none());
+            assert!(output.get("action").is_none());
+        }
+        table["closed"] = json!(true);
+        for row in table["outcomes"].as_array_mut().unwrap() {
+            row["prefer"] = json!(["send"]);
+        }
+        let blocked = decide(&table, &valid, &json!({})).unwrap();
+        assert_eq!(blocked["reason"], "no admissible action");
+        assert_eq!(blocked["decision"], "hold");
+        assert!(blocked.get("witness").is_none());
+        let stopped = decide(&table, &valid, &claims).unwrap();
+        assert_eq!(stopped["decision"], "stop");
+        assert_eq!(stopped["action"], "send");
+        let exhausted = decide(&table, &json!({}), &claims).unwrap();
+        assert_eq!(exhausted["reason"], "incomparable or exhausted budget");
+        assert!(exhausted.get("common").is_some());
+    }
+
+    #[test]
     fn zero_cost_cannot_hide_an_obtainable_distinguishing_fact() {
         let mut table = sample(8);
         let facts = json!({"verified":{"reusable":true}});
@@ -554,6 +600,7 @@ mod tests {
             assert_eq!(answer["decision"], "acquire", "{answer}");
             assert_eq!(answer["witness"]["fact"], selected);
             assert_eq!(answer["witness"]["cost_ms"], 2);
+            assert!(answer.get("opportunity").is_none());
         }
         for costs in [json!({"a":0}), json!({"a":0,"b":3}), json!({})] {
             table["cost_ms"] = costs;

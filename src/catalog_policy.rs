@@ -223,6 +223,63 @@ pub fn can_stop(covered: bool, expected: usize, choices: &[usize]) -> bool {
     true
 }
 
+pub enum TableDecision {
+    Incomplete,
+    Unusable,
+    Stop,
+    Compare,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(out =>
+    ensures
+        (out is Incomplete) == (!closed || expected != choices.len()),
+        (out is Unusable) == (closed && expected == choices.len() &&
+            (!comparable || !same_work || budget == 0)),
+        (out is Stop) == (closed && expected == choices.len() && comparable && same_work &&
+            budget > 0 && choices.len() > 0 && choices@[0] != 0 &&
+            forall|j:int| 0 <= j < choices.len() ==> #[trigger] choices@[j] == choices@[0]),
+        (out is Compare) == (closed && expected == choices.len() && comparable && same_work &&
+            budget > 0 && (choices.len() == 0 || choices@[0] == 0 ||
+            exists|j:int| 0 <= j < choices.len() && #[trigger] choices@[j] != choices@[0])),
+))]
+pub fn table_decision(
+    closed: bool,
+    expected: usize,
+    choices: &[usize],
+    comparable: bool,
+    same_work: bool,
+    budget: u64,
+) -> TableDecision {
+    if !closed || expected != choices.len() {
+        return TableDecision::Incomplete;
+    }
+    if !usable_window(comparable, same_work, budget) {
+        return TableDecision::Unusable;
+    }
+    if can_stop(closed, expected, choices) {
+        return TableDecision::Stop;
+    }
+    TableDecision::Compare
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(out =>
+    ensures
+        out.is_some() == (comparable && same_work && cost > 0 && cost <= budget),
+        out matches Some(balance) ==> balance + cost == budget,
+))]
+pub fn acquisition_balance(
+    comparable: bool,
+    same_work: bool,
+    budget: u64,
+    cost: u64,
+) -> Option<u64> {
+    if affordable(comparable, same_work, budget, cost) {
+        Some(budget - cost)
+    } else {
+        None
+    }
+}
+
 /// Neither a stale positive observation nor an unreadable objection grants trust.
 #[cfg_attr(verus_keep_ghost, verus_spec(result =>
     ensures
