@@ -4,6 +4,10 @@ use crate::catalog_policy::{
     TraceContract, TraceSource, archive_state, first_difference, independent_report,
     terminal_process, trace_source,
 };
+use crate::catalog_policy::{
+    producer_identity, run_identity, selected_operation, standalone_failure, standalone_identity,
+    trace_input, without_operation,
+};
 use crate::concepts;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -392,7 +396,7 @@ fn assess(contract: &str, trace: &Value) -> Value {
     json!({"state":"observed","sources":sources,"scope":"only the linked records, not universal acceptance or inferred reads"})
 }
 
-// verus-boundary c1a754fa45ed17e128fa99b139681a480bed473e6e03148a156d7b4c03150b9a Encodes native CI requests, checks standalone or collection identities and retains only matching operations.
+// verus-boundary ac0ad3074bcd2584d698219c0dbbc41b5e044ae27cd53fd5151afb8d33027b60 Encode the native CI request and supply typed run, producer and standalone fields plus failure pointers to the verified filters.
 fn live(host: &dyn concepts::Host, opts: &Options, independent: bool) -> Result<Value> {
     let mut request =
         json!({"repository":opts.repository,"run_id":opts.run,"attempt":opts.collection_attempt});
@@ -409,11 +413,12 @@ fn live(host: &dyn concepts::Host, opts: &Options, independent: bool) -> Result<
         request["failure_id"] = json!(failure)
     }
     let mut result = unique_json(&host.call("chrono-ci", &["trace-run-v1"], Some(&request))?)?;
-    if result["schema"] != "chrono-ci-trace/v1"
-        || result["repository"] != opts.repository
-        || result["run_id"] != opts.run
-        || result["attempt"] != opts.collection_attempt
-    {
+    if !run_identity(
+        result["schema"] == "chrono-ci-trace/v1",
+        result["repository"] == opts.repository,
+        result["run_id"] == opts.run,
+        result["attempt"] == opts.collection_attempt,
+    ) {
         return Err("wrong run or producer response".into());
     }
     match result["status"].as_str() {
@@ -429,15 +434,16 @@ fn live(host: &dyn concepts::Host, opts: &Options, independent: bool) -> Result<
         return Err("wrong candidate".into());
     }
     if let Some(native) = result.get("standalone").filter(|v| !v.is_null()) {
-        if native["attempt"] != opts.collection_attempt
-            || opts.unit.is_some()
-            || !native["report_sha256"].is_string()
-            || !native["request_id"].is_string()
-            || opts.job_id.is_some_and(|id| native["job_id"] != id)
-            || !result["collection"].is_null()
-            || !result["manifest"].is_null()
-            || result["units"].as_array().is_none_or(|v| !v.is_empty())
-        {
+        if !standalone_identity(
+            native["attempt"] == opts.collection_attempt,
+            opts.unit.is_some(),
+            native["report_sha256"].is_string(),
+            native["request_id"].is_string(),
+            opts.job_id.is_none_or(|id| native["job_id"] == id),
+            !result["collection"].is_null(),
+            !result["manifest"].is_null(),
+            result["units"].as_array().is_some_and(Vec::is_empty),
+        ) {
             return Err("mismatched standalone report".into());
         }
         let operations = result["operations"]
@@ -447,8 +453,8 @@ fn live(host: &dyn concepts::Host, opts: &Options, independent: bool) -> Result<
         if !operations.is_empty() {
             return Ok(result);
         }
-        let needs_operation = opts.input.is_some()
-            || opts.failure_id.as_ref().is_some_and(|id| {
+        let resolved = without_operation(opts.input.is_some(), opts.failure_id.is_some(), || {
+            opts.failure_id.as_ref().is_some_and(|id| {
                 let judgment = &result["judgment"];
                 let failure = &judgment["failure"];
                 let mut matches = judgment["results"]
@@ -458,13 +464,16 @@ fn live(host: &dyn concepts::Host, opts: &Options, independent: bool) -> Result<
                     .enumerate()
                     .filter(|(_, row)| row["id"] == *id && row["status"] == "failed");
                 let Some((index, row)) = matches.next() else {
-                    return true;
+                    return false;
                 };
-                matches.next().is_some()
-                    || failure["result"] != *row
-                    || failure["source"] != format!("check.json#/response/results/{index}")
-            });
-        if needs_operation {
+                standalone_failure(
+                    matches.next().is_none(),
+                    failure["result"] == *row,
+                    failure["source"] == format!("check.json#/response/results/{index}"),
+                )
+            })
+        });
+        if !resolved {
             result["status"] = json!("missing");
             result["diagnostics"] = json!(["no matching standalone operation"]);
         }
@@ -476,20 +485,26 @@ fn live(host: &dyn concepts::Host, opts: &Options, independent: bool) -> Result<
     let mut seen = std::collections::BTreeSet::new();
     for unit in units.iter() {
         let key = unit["unit"].as_str().ok_or("missing unit name")?;
-        if !seen.insert(key)
-            || opts.unit.as_deref().is_some_and(|u| u != key)
-            || opts.job_id.is_some_and(|job| unit["job_id"] != job)
-            || unit["attempt"]
-                .as_u64()
-                .is_none_or(|a| a == 0 || a > opts.collection_attempt)
-        {
+        if !producer_identity(
+            seen.insert(key),
+            opts.unit.as_deref().is_none_or(|u| u == key),
+            opts.job_id.is_none_or(|job| unit["job_id"] == job),
+            unit["attempt"].as_u64(),
+            opts.collection_attempt,
+        ) {
             return Err(format!("ambiguous or mismatched producer: {key}"));
         }
     }
     units.retain_mut(|u| {
-        let unit_match = opts.input.as_ref().is_none_or(|id| {
-            u["inputs"]["request_digest"] == *id || u["inputs"]["identity"] == *id
-        });
+        let unit_match = trace_input(
+            opts.input.is_some(),
+            opts.input
+                .as_ref()
+                .is_some_and(|id| u["inputs"]["request_digest"] == *id),
+            opts.input
+                .as_ref()
+                .is_some_and(|id| u["inputs"]["identity"] == *id),
+        );
         let mut operation_match = false;
         if let Some(ops) = u["operations"].as_array_mut() {
             ops.retain(|op| {
@@ -507,17 +522,27 @@ fn live(host: &dyn concepts::Host, opts: &Options, independent: bool) -> Result<
     Ok(result)
 }
 
-// verus-boundary 1b24b2f0c0ed715272d36739fab54751b971fd295220525f820d1dd235eba524 Matches user-provided input and failure selectors against operation receipt fields.
+// verus-boundary 54b9556888c3cad197e9f305317bad1a33fd876343b571502f513db2cc5d19f0 Compare native stdin digests and operation fields for trace_input and selected_operation.
 fn selected(op: &Value, opts: &Options, unit_match: bool) -> bool {
     let process = &op["process"];
-    (unit_match
-        || opts.input.as_ref().is_none_or(|id| {
-            process["stdin_write"]["sha256"] == *id || process["declared_stdin_sha256"] == *id
-        }))
-        && opts
-            .failure_id
+    let input = trace_input(
+        opts.input.is_some(),
+        opts.input
             .as_ref()
-            .is_none_or(|id| op["operation"] == *id && op["status"] != "passed")
+            .is_some_and(|id| process["stdin_write"]["sha256"] == *id),
+        opts.input
+            .as_ref()
+            .is_some_and(|id| process["declared_stdin_sha256"] == *id),
+    );
+    selected_operation(
+        unit_match,
+        input,
+        opts.failure_id.is_some(),
+        opts.failure_id
+            .as_ref()
+            .is_some_and(|id| op["operation"] == *id),
+        op["status"] == "passed",
+    )
 }
 
 #[cfg(test)]
@@ -555,8 +580,29 @@ mod tests {
         let view = live(&host, &opts, true).unwrap();
         assert_eq!(view["units"][0]["operations"].as_array().unwrap().len(), 1);
         assert_eq!(view["units"][0]["operations"][0]["operation"], "one");
+        let mut duplicate = Ci(host.0.clone());
+        duplicate.0["units"]
+            .as_array_mut()
+            .unwrap()
+            .push(host.0["units"][0].clone());
+        assert!(
+            live(&duplicate, &opts, true)
+                .unwrap_err()
+                .contains("ambiguous")
+        );
+        for bad in [Value::Null, json!(0), json!(3)] {
+            let mut wrong = Ci(host.0.clone());
+            wrong.0["units"][0]["attempt"] = bad;
+            assert!(live(&wrong, &opts, true).unwrap_err().contains("producer"));
+        }
         opts.input = Some("b".repeat(64));
         assert_eq!(live(&host, &opts, true).unwrap()["status"], "missing");
+        host.0["units"][0]["inputs"] = json!({"identity":"b".repeat(64)});
+        let via_unit = live(&host, &opts, true).unwrap();
+        assert_eq!(
+            via_unit["units"][0]["operations"].as_array().unwrap().len(),
+            2
+        );
         opts.candidate = Some("e".repeat(40));
         assert!(live(&host, &opts, true).unwrap_err().contains("candidate"));
         opts.candidate = None;
@@ -599,6 +645,15 @@ mod tests {
                 "failure":{"source":"check.json#/response/results/0","result":failed}}}),
         );
         assert_eq!(live(&host, &opts, false).unwrap(), host.0);
+        let mut wrong = Standalone(host.0.clone());
+        wrong.0["judgment"]["failure"]["source"] = json!("check.json#/response/results/1");
+        assert_eq!(live(&wrong, &opts, false).unwrap()["status"], "missing");
+        wrong.0["collection"] = json!({});
+        assert!(
+            live(&wrong, &opts, false)
+                .unwrap_err()
+                .contains("standalone")
+        );
         opts.input = Some("b".repeat(64));
         assert_eq!(live(&host, &opts, false).unwrap()["status"], "missing");
         opts.input = None;
@@ -615,6 +670,33 @@ mod tests {
             host.0["operations"]
         );
     }
+    #[test]
+    fn failure_selector_requires_a_named_nonpassing_operation() {
+        let opts = Options {
+            criterion: None,
+            repository: "o/r".into(),
+            candidate: None,
+            run: 12,
+            collection_attempt: 2,
+            unit: None,
+            job_id: None,
+            failure_id: Some("build".into()),
+            collection: None,
+            original: None,
+            input: Some("x".into()),
+        };
+        let mut op =
+            json!({"operation":"build","status":"passed","process":{"declared_stdin_sha256":"x"}});
+        assert!(!selected(&op, &opts, true));
+        op["status"] = json!("failed");
+        assert!(selected(&op, &opts, false));
+        op["process"]["declared_stdin_sha256"] = json!("y");
+        assert!(!selected(&op, &opts, false));
+        assert!(selected(&op, &opts, true));
+        op["operation"] = json!("test");
+        assert!(!selected(&op, &opts, true));
+    }
+
     #[test]
     fn standalone_failure_preserves_process_without_implying_collection() {
         let report = json!({"status":"resolved","standalone":{"attempt":1},"units":[],"operations":[{"operation":"verify","process":{"state":"observed","declared_stdin_sha256":"a".repeat(64),"exit_code":1}}]});
