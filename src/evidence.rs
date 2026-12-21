@@ -1,9 +1,9 @@
 //! Evaluate a finite receiver-declared scope. The caller authenticates observations.
 use crate::catalog::{Result, unique_json};
 use crate::catalog_policy::{
-    Origin, adoption_identity, advance_queue, bound_correction, claim_status, covers_graph,
-    fresh_origin, live_trace, observation, origin, original_verdict, path_ready, reassess,
-    reuse_evaluation, same_premises,
+    Observation, Origin, adoption_identity, advance_queue, bound_correction, claim_status,
+    covers_graph, fresh_origin, live_trace, observation, origin, original_verdict, path_ready,
+    reassess, reuse_evaluation, same_premises, valid_interval,
 };
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -77,7 +77,7 @@ struct Claim {
     alternatives: Vec<Vec<String>>,
 }
 
-// verus-boundary 38ba4638fc8b3eb19068048a7cf334b5ea9240b6c76bed40b3d60adb3bedbfd4 Supply record fields and IDs to observation and bound_correction and retain the original rejection diagnostics.
+// verus-boundary d58245d959fc9d2291c63b5e405adb3e5c220cb38c98902a58bea93435e27ddd Decode JSON, look up authorities and scope, then apply valid_interval, observation and bound_correction to the claim maps and diagnostics.
 fn admit(
     policy: &Value,
     records: &Value,
@@ -132,7 +132,7 @@ fn admit(
         }
         let issued = record["issued"].as_u64().ok_or("invalid issued time")?;
         let expires = record["expires"].as_u64().ok_or("invalid expiry")?;
-        if expires <= issued {
+        if !valid_interval(issued, expires) {
             return Err(format!("{id}: empty time interval"));
         }
         let readable = record["readable"].as_bool().ok_or("invalid readability")?;
@@ -141,20 +141,18 @@ fn admit(
             .unwrap()
             .contains(&record["source"]);
         let kind = name(record, "kind")?;
-        if !matches!(kind, "supports" | "refutes" | "corrects") {
-            return Err(format!("invalid receipt kind {kind}"));
-        }
-        let verdict = observation(
+        match observation(
+            kind,
             trusted,
-            scope && issued <= at,
-            kind != "refutes",
-            at < expires,
+            scope,
+            issued,
+            expires,
+            at,
             readable,
             withdraw.contains(id),
-            false,
-        );
-        match verdict {
-            1 if kind == "corrects" => {
+        ) {
+            Observation::InvalidKind => return Err(format!("invalid receipt kind {kind}")),
+            Observation::Correction => {
                 let old = name(record, "target")?;
                 let original = &records[old];
                 if bound_correction(
@@ -174,13 +172,13 @@ fn admit(
                         .insert(id.clone(), "unbound correction".into());
                 }
             }
-            1 => {
+            Observation::Support => {
                 target.support.insert(id.clone());
             }
-            2 => {
+            Observation::Objection => {
                 target.objections.insert(id.clone());
             }
-            _ => {
+            Observation::Unavailable => {
                 target.rejected.insert(
                     id.clone(),
                     format!("out of scope or unavailable at {locator}"),
@@ -521,6 +519,36 @@ mod tests {
         }
         policy["output"]["any"] = json!([["a", "b"], ["c", "d"]]);
         (policy, records)
+    }
+    #[test]
+    fn admission_checks_interval_before_kind_and_keeps_issued_objections() {
+        let (policy, mut records) = setup();
+        let empty = BTreeSet::new();
+        let lost = BTreeSet::from(["a".to_owned()]);
+        let admitted = |rows: &Value, time, withdrawn: &BTreeSet<String>| {
+            let claims = admit(&policy, rows, time, withdrawn).unwrap();
+            let a = &claims["a"];
+            (a.support.contains("a"), a.objections.contains("a"))
+        };
+        assert_eq!(admitted(&records, 0, &empty), (false, false));
+        assert_eq!(admitted(&records, 1, &empty), (true, false));
+        assert_eq!(admitted(&records, 1, &lost), (false, false));
+        assert_eq!(admitted(&records, 9, &empty), (false, false));
+        records["a"]["kind"] = json!("refutes");
+        records["a"]["readable"] = json!(false);
+        assert_eq!(admitted(&records, 0, &lost), (false, false));
+        assert_eq!(admitted(&records, 1, &lost), (false, true));
+        assert_eq!(admitted(&records, 9, &lost), (false, true));
+        records["a"]["kind"] = json!("other");
+        assert_eq!(
+            admit(&policy, &records, 0, &lost).err().as_deref(),
+            Some("invalid receipt kind other")
+        );
+        records["a"]["expires"] = json!(1);
+        assert_eq!(
+            admit(&policy, &records, 0, &lost).err().as_deref(),
+            Some("a: empty time interval")
+        );
     }
     #[test]
     fn same_truth_table_preserves_a_fixed_path() {
