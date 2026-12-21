@@ -1,5 +1,8 @@
 //! Typed projections over the selected catalog revisions. References are not proof.
 use crate::catalog::{Catalogs, MAIN, PREFIX, Result, unique_json, valid_oid};
+use crate::catalog_policy::{
+    RuleBinding, attach_rules, needs_rule_trace, regular_blob, rule_binding,
+};
 use serde_json::{Value, json};
 use sha1::{Digest, Sha1};
 use sha2::Sha256;
@@ -59,7 +62,7 @@ fn provider_trace(host: &dyn Host, language: &str, separate_reader: bool) -> Res
     unique_json(&trace)
 }
 
-// verus-boundary 51b1020308361e8abadbf6fe431faf51f4f6d0200a41b6645b051d89da20f895 Reads the indexed tree from Git and reconstructs only the declared guide inputs.
+// verus-boundary 3ea0c27ca3852d7d40180a9e0a0a751474323c56b29c474ee27bb7904b43a60b Read pinned tree entries and apply regular_blob and needs_rule_trace before fetching and hashing the provider documents.
 fn provider_graph(
     checkout: Option<&Path>,
     language: &str,
@@ -97,14 +100,15 @@ fn provider_graph(
                 .strip_prefix(".chrono-harness/filemap.")
                 .is_some_and(|s| s.ends_with(".json") && !s.contains('/'))
         {
-            if mode != "100644" && mode != "100755" {
+            if !regular_blob(Some(mode)) {
                 return Err(format!("expected regular {name}"));
             }
             docs[name] = unique_json(&fetch(name)?)?;
         }
     }
-    let enabled = tree.contains_key(".chrono-harness/rules.json")
-        || list(&docs, BINDINGS)?.iter().any(|v| v["kind"] == "rule");
+    let enabled = needs_rule_trace(tree.contains_key(".chrono-harness/rules.json"), || {
+        list(&docs, BINDINGS).map(|rows| rows.iter().any(|v| v["kind"] == "rule"))
+    })?;
     let mut request = json!({"repository":repo,"commit":commit,"path":FILEMAP,"bindings_path":BINDINGS,"documents":docs,"tree":tree});
     let mut matched = [true; 2];
     if enabled {
@@ -117,7 +121,7 @@ fn provider_graph(
         for path in [".chrono-harness/rules.json", "CLAUDE.md", "AGENTS.md"] {
             let dest = scratch.path().join(path);
             match tree.get(path).map(String::as_str) {
-                Some("100644" | "100755") => {
+                mode if regular_blob(mode) => {
                     let data = fetch(path)?;
                     let digest: String = Sha256::digest(&data)
                         .iter()
@@ -192,7 +196,7 @@ impl Host for Local<'_> {
     }
 }
 
-// verus-boundary 215ce9fe3b4e55d482eac4dad269f5b885e1303b8a19a1b74cd8a3c7ad8d43bc Builds the main host request from the fixed checkout and the bytes observed by the installed rule reader.
+// verus-boundary 3d2212a5ae9c5ad1c95549a188af96af5161362bae91740bfaca486eec9f1320 Apply regular_blob and needs_rule_trace to Git tree modes and binding observations before collecting the host trace.
 fn host_graph(host: &dyn Host, repo: &str, commit: &str, catalog: &Value) -> Result<Value> {
     let files = host.call("git", &["ls-tree", "-rz", commit], None)?;
     let mut tree = BTreeMap::new();
@@ -207,7 +211,7 @@ fn host_graph(host: &dyn Host, repo: &str, commit: &str, catalog: &Value) -> Res
         }
     }
     let read = |path: &str| {
-        if !matches!(tree.get(path), Some(&"100644" | &"100755")) {
+        if !regular_blob(tree.get(path).copied()) {
             return Err(format!("{repo}@{commit}: missing regular {path}"));
         }
         host.call("git", &["show", &format!("{commit}:{path}")], None)
@@ -225,11 +229,9 @@ fn host_graph(host: &dyn Host, repo: &str, commit: &str, catalog: &Value) -> Res
     let mut request = json!({"repository":repo,"commit":commit,"path":FILEMAP,
          "bindings_path":BINDINGS,"documents":documents,"tree":tree});
     let mut matched = [true; 2];
-    if tree.contains_key(".chrono-harness/rules.json")
-        || list(&request["documents"], BINDINGS)?
-            .iter()
-            .any(|r| r["kind"] == "rule")
-    {
+    if needs_rule_trace(tree.contains_key(".chrono-harness/rules.json"), || {
+        list(&request["documents"], BINDINGS).map(|rows| rows.iter().any(|r| r["kind"] == "rule"))
+    })? {
         let trace = unique_json(&host.call(
             "chrono-instructions",
             &["rules", "--host-root", ".", "--trace", "--embedded"],
@@ -287,7 +289,7 @@ fn assemble(
     Ok(result)
 }
 
-// verus-boundary 03a9516bb2028778f9a9982e00ffdfa0d9c15675da5d5ae85b813db7da2eb2ec Resolves registrar pointers in pinned documents and projects the instruction tool's digest-bound adoption records.
+// verus-boundary a93742868c87c6bfc88566252d943c44abb950cb468776e907da83a2bdf7a796 Resolve registered JSON pointers and project selected rules into nodes and edges under attach_rules and rule_binding.
 fn attach_host_facts(result: &mut Value, request: &Value) -> Result<()> {
     let nodes = result["nodes"]
         .as_array_mut()
@@ -312,7 +314,7 @@ fn attach_host_facts(result: &mut Value, request: &Value) -> Result<()> {
         node["registration"] = row.clone();
     }
     let trace = &request["rules_trace"];
-    if trace.is_null() || trace["guide"]["state"] != "current" {
+    if !attach_rules(trace["guide"]["state"].as_str()) {
         return Ok(());
     }
     let host = field(request, "repository")?
@@ -329,14 +331,12 @@ fn attach_host_facts(result: &mut Value, request: &Value) -> Result<()> {
         }
         let key = field(rule, "id")?;
         let sha = field(rule, "sha256")?;
-        if let Some(expected) = bound.get(key) {
-            if expected != sha {
-                return Err(format!("conflicting digest for {key}"));
-            }
-        } else {
-            nodes.push(json!({"kind":"rule","key":key,"stage":"registration","instance":sha,
+        match rule_binding(bound.get(key).map(String::as_str), sha) {
+            RuleBinding::Conflict => return Err(format!("conflicting digest for {key}")),
+            RuleBinding::Reuse => (),
+            RuleBinding::Add => nodes.push(json!({"kind":"rule","key":key,"stage":"registration","instance":sha,
                 "source":selection,"repository":"chrono-harness/chrono-harness-instructions",
-                "catalog":trace["source"],"selection":trace["selection"],"guide":trace["guide"],"use":"unknown"}));
+                "catalog":trace["source"],"selection":trace["selection"],"guide":trace["guide"],"use":"unknown"})),
         }
         edges.push(json!({"from":from,"relation":"adopts","source":selection,
             "to":format!("{host}@{rev}:rule:registration:{sha}:{key}")}));
@@ -1636,7 +1636,17 @@ mod tests {
                     "CLAUDE.md",
                 ]
                 .iter()
-                .map(|p| format!("100644 blob {REV}\t{p}\0"))
+                .filter(|p| {
+                    self.0 != "absent" || !matches!(**p, BINDINGS | ".chrono-harness/rules.json")
+                })
+                .map(|p| {
+                    let mode = match (self.0, *p) {
+                        ("link", "spec/catalog.json") => "120000",
+                        ("executable", _) => "100755",
+                        _ => "100644",
+                    };
+                    format!("{mode} blob {REV}\t{p}\0")
+                })
                 .collect::<String>()
                 .into_bytes()),
                 "git" => {
@@ -1644,6 +1654,7 @@ mod tests {
                     let path = args[1].strip_prefix(&format!("{REV}:")).unwrap();
                     Ok(match path {
                         BINDINGS if self.0 == "unbound" => b"[]".to_vec(),
+                        BINDINGS if self.0 == "bad-list" => b"{}".to_vec(),
                         BINDINGS => br#"[{"kind":"rule"}]"#.to_vec(),
                         FILEMAP => br#"{"files":[{"path":"src/x.rs","owner":"demo","cost":"unmeasured","edges":[{"kind":"test-execution","to":"test:unit"}],"verification":{"roots":[{"path":"src/check.rs","operation":"verify.x"}]}}]}"#.to_vec(),
                         "CLAUDE.md" if self.0 == "stale" => b"obsolete".to_vec(),
@@ -1674,7 +1685,14 @@ mod tests {
                         req["documents"][".chrono-harness/filemap.unit.json"],
                         json!({})
                     );
-                    assert_eq!(req["tree"][BINDINGS], "100644");
+                    assert_eq!(
+                        req["tree"][BINDINGS],
+                        if self.0 == "executable" {
+                            "100755"
+                        } else {
+                            "100644"
+                        }
+                    );
                     assert_eq!(req["rules_trace"]["guide"]["path"], "CLAUDE.md");
                     if self.0 == "reject" {
                         return Err("invalid binding".into());
@@ -1716,6 +1734,49 @@ mod tests {
         }
         opts.fragment.push("extra.json".into());
         assert_eq!(registration_owner(&opts), None);
+    }
+
+    #[test]
+    fn host_reads_regular_blobs_and_only_requires_bindings_without_rules() {
+        let run = |mode| host_graph(&Fixture(mode), MAIN, REV, &json!({"requirements":[]}));
+        assert_eq!(
+            run("link").unwrap_err(),
+            format!("{MAIN}@{REV}: missing regular spec/catalog.json")
+        );
+        assert_eq!(
+            run("absent").unwrap_err(),
+            format!("expected {BINDINGS} array")
+        );
+        assert!(run("bad-list").is_ok());
+        assert!(run("executable").is_ok());
+        assert!(!regular_blob(None));
+        assert!(!regular_blob(Some("160000")));
+    }
+
+    #[test]
+    fn rule_attachment_reuses_an_identical_binding_and_rejects_a_conflict() {
+        let mut request = json!({"repository": MAIN, "commit": REV, "rules_trace": {
+            "guide":{"state":"current"}, "source":{"sha256":"source"},
+            "selection":{"path":"rules.json"},
+            "rules":[{"id":"chosen","selected":true,"sha256":"one"},{"selected":false}]
+        }});
+        let original =
+            json!({"nodes":[{"kind":"rule","key":"chosen","instance":"one"}],"edges":[]});
+        let mut result = original.clone();
+        attach_host_facts(&mut result, &request).unwrap();
+        assert_eq!(result["nodes"].as_array().unwrap().len(), 2);
+        assert_eq!(result["nodes"][1]["kind"], "host");
+        assert_eq!(result["edges"].as_array().unwrap().len(), 1);
+        assert_eq!(result["edges"][0]["relation"], "adopts");
+        request["rules_trace"]["rules"][0]["sha256"] = json!("different");
+        let mut result = original.clone();
+        assert_eq!(
+            attach_host_facts(&mut result, &request).unwrap_err(),
+            "conflicting digest for chosen"
+        );
+        request["rules_trace"]["guide"]["state"] = json!("stale");
+        attach_host_facts(&mut result, &request).unwrap();
+        assert_eq!(result, original);
     }
 
     #[test]
