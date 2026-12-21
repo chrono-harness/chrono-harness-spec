@@ -1253,6 +1253,98 @@ pub fn same_premises(prior: &[bool], now: &[bool]) -> bool {
     true
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(result =>
+    ensures result == (base && candidate && prediction_only)
+))]
+pub fn prediction_bound(base: bool, candidate: bool, prediction_only: bool) -> bool {
+    prediction_only && base && candidate
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result =>
+    ensures result == (response && run && request_base && request_head && evidence_base && evidence_head)
+))]
+pub fn report_bound(
+    response: bool,
+    run: bool,
+    request_base: bool,
+    request_head: bool,
+    evidence_base: bool,
+    evidence_head: bool,
+) -> bool {
+    response && run && request_base && request_head && evidence_base && evidence_head
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result =>
+    ensures result == (base && candidate && (standalone || same_plan))
+))]
+pub fn plan_bound(base: bool, candidate: bool, standalone: bool, same_plan: bool) -> bool {
+    base && candidate && (standalone || same_plan)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(valid =>
+    ensures valid == (parts.len() >= 2 && parts@[0]@ == ".chrono-harness"@ &&
+        forall|i:int| 1 <= i < parts.len() ==> (#[trigger] parts@[i])@ != ""@
+            && parts@[i]@ != "."@ && parts@[i]@ != ".."@)
+))]
+pub fn plan_config(parts: &[&str]) -> bool {
+    if parts.len() < 2 || parts[0] != ".chrono-harness" {
+        return false;
+    }
+    let mut i = 1;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant 1 <= i <= parts.len(),
+            forall|j:int| 1 <= j < i ==> (#[trigger] parts@[j])@ != ""@
+                && parts@[j]@ != "."@ && parts@[j]@ != ".."@,
+        decreases parts.len() - i
+    ))]
+    while i < parts.len() {
+        let part = parts[i];
+        if part == "" || part == "." || part == ".." {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(valid =>
+    ensures valid == (same_plan && same_name && !duplicate)
+))]
+pub fn plan_row(same_plan: bool, same_name: bool, duplicate: bool) -> bool {
+    same_plan && same_name && !duplicate
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(valid =>
+    requires retired == removed ==> complete.requires(()),
+    ensures retired != removed ==> !valid,
+        retired == removed ==> complete.ensures((), valid)
+))]
+pub fn standalone_removals<F: FnOnce() -> bool>(
+    retired: usize,
+    removed: usize,
+    complete: F,
+) -> bool {
+    retired == removed && complete()
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result =>
+    ensures result == (selection && paths && retired)
+))]
+pub fn plan_agrees(selection: bool, paths: bool, retired: bool) -> bool {
+    selection && paths && retired
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(status =>
+    ensures status@ == if differences == 0 && ready { "matched"@ } else { "blocked"@ }
+))]
+pub fn compared_plan(differences: usize, ready: bool) -> &'static str {
+    if ready && differences == 0 {
+        "matched"
+    } else {
+        "blocked"
+    }
+}
+
 /// Certify that any consumer admitted to the prefix follows every producer.
 /// A missing position means that the operation is blocked.
 #[cfg_attr(verus_keep_ghost, verus_spec(valid =>

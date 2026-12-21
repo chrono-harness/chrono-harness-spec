@@ -995,13 +995,14 @@ pub fn host_plan(
     inspect_plan(&Local(Path::new(".")), base, candidate, report.as_ref())
 }
 
-// verus-boundary 503f5f52d99102c04cb5c97a45e39407e22837c69aa60be052e22d419f368399 Reads both native schemas, verifies request and configuration bindings and maps actual receipt positions to valid_order.
+// verus-boundary b4ea7497057cc0fa25ee408d01f06ed773532f261af74268d3ca8d1fab69dd92 Decode reports, compare Git bytes and project receipt maps into report_bound, plan_config, plan_row, valid_order and compared_plan.
 fn inspect_plan(
     host: &dyn Host,
     base: &str,
     candidate: &str,
     report: Option<&Value>,
 ) -> Result<Value> {
+    use crate::catalog_policy as policy;
     if !valid_oid(base) || !valid_oid(candidate) {
         return Err("expected full base and candidate commits".into());
     }
@@ -1009,7 +1010,11 @@ fn inspect_plan(
     let selection =
         unique_json(&host.call("chrono-judge-filemap", &["endpoint-tests"], Some(&request))?)?;
     let w = &selection["witnesses"];
-    if w["base"] != base || w["candidate"] != candidate || w["scheduling"] != false {
+    if !policy::prediction_bound(
+        w["base"] == base,
+        w["candidate"] == candidate,
+        w["scheduling"] == false,
+    ) {
         return Err("missing or mismatched FILEMAP witnesses".into());
     }
     let impact = &w["impact"];
@@ -1036,20 +1041,19 @@ fn inspect_plan(
     let plan = if native {
         let run = field(request, "request_id")?;
         let binding = &evidence["plan"]["binding"];
-        if response["request_id"] != run
-            || binding["run"] != run
-            || request["base"] != base
-            || request["candidate"] != candidate
-            || evidence["base"] != base
-            || evidence["candidate"] != candidate
-            || binding["config"] != field(request, "config_sha256")?
+        if !policy::report_bound(
+            response["request_id"] == run,
+            binding["run"] == run,
+            request["base"] == base,
+            request["candidate"] == candidate,
+            evidence["base"] == base,
+            evidence["candidate"] == candidate,
+        ) || binding["config"] != field(request, "config_sha256")?
         {
             return Err("standalone request, response or plan binding mismatch".into());
         }
         let path = field(request, "config_path")?;
-        if !path.starts_with(".chrono-harness/")
-            || path.split('/').any(|v| matches!(v, "" | "." | ".."))
-        {
+        if !policy::plan_config(&path.split('/').collect::<Vec<_>>()) {
             return Err("invalid standalone config path".into());
         }
         let bytes = host.call("git", &["show", &format!("{candidate}:{path}")], None)?;
@@ -1074,18 +1078,16 @@ fn inspect_plan(
         &report["git_facts"]
     };
     let identity = field(plan, "identity")?;
-    if plan["binding"]["base"] != base
-        || plan["binding"]["candidate"] != candidate
-        || (!native && tests["plan"] != identity)
-    {
+    if !policy::plan_bound(
+        plan["binding"]["base"] == base,
+        plan["binding"]["candidate"] == candidate,
+        native,
+        tests["plan"] == identity,
+    ) {
         return Err("report plan identity differs from its endpoints".into());
     }
     let config = field(facts, "config_path")?;
-    if !config.starts_with(".chrono-harness/")
-        || config
-            .split('/')
-            .any(|p| p.is_empty() || p == "." || p == "..")
-    {
+    if !policy::plan_config(&config.split('/').collect::<Vec<_>>()) {
         return Err("invalid registered config path".into());
     }
     let config_bytes = host.call("git", &["show", &format!("{candidate}:{config}")], None)?;
@@ -1115,12 +1117,15 @@ fn inspect_plan(
     let mut actual = BTreeMap::new();
     for (index, row) in list(tests, "executed")?.iter().enumerate() {
         let name = field(row, "operation")?;
-        if row["receipt"]["plan"] != identity
-            || row["receipt"]["operation"] != name
-            || actual.insert(name, index).is_some()
-        {
+        let slot = actual.entry(name);
+        if !policy::plan_row(
+            row["receipt"]["plan"] == identity,
+            row["receipt"]["operation"] == name,
+            matches!(slot, std::collections::btree_map::Entry::Occupied(_)),
+        ) {
             return Err(format!("ambiguous or mismatched receipt: {name}"));
         }
+        slot.or_insert(index);
     }
     let mut expected = BTreeSet::new();
     let mut positions = BTreeMap::new();
@@ -1157,7 +1162,7 @@ fn inspect_plan(
             ))
         }
     }
-    let same_delta = if native {
+    let (same_paths, same_retired) = if native {
         let paths = list(impact, "delta")?
             .iter()
             .map(|v| field(v, "path"))
@@ -1168,16 +1173,25 @@ fn inspect_plan(
         answer["comparison_scope"] =
             json!("native changed paths, selected tests and execution receipts");
         let retired = list(impact, "retired_tests")?;
-        evidence["changed_paths"] == json!(paths)
-            && retired.len() == removed.len()
-            && retired
-                .iter()
-                .all(|item| item.as_str().is_some_and(|name| removed.contains_key(name)))
+        (
+            evidence["changed_paths"] == json!(paths),
+            policy::standalone_removals(retired.len(), removed.len(), || {
+                retired
+                    .iter()
+                    .all(|item| item.as_str().is_some_and(|name| removed.contains_key(name)))
+            }),
+        )
     } else {
-        impact["retired_tests"] == report["impact"]["retired_tests"]
-            && impact["delta"] == report["impact"]["delta"]
+        (
+            impact["delta"] == report["impact"]["delta"],
+            impact["retired_tests"] == report["impact"]["retired_tests"],
+        )
     };
-    if impact["tests"] != tests["selected"] || !same_delta {
+    if !policy::plan_agrees(
+        impact["tests"] == tests["selected"],
+        same_paths,
+        same_retired,
+    ) {
         errors.push("selection or delta differs from execution".to_owned());
     }
     answer["operations"] = order;
@@ -1187,13 +1201,10 @@ fn inspect_plan(
     } else {
         report["status"].clone()
     };
-    answer["status"] = json!(
-        if errors.is_empty() && answer["operations"]["status"] == "ready" {
-            "matched"
-        } else {
-            "blocked"
-        }
-    );
+    answer["status"] = json!(policy::compared_plan(
+        errors.len(),
+        answer["operations"]["status"] == "ready"
+    ));
     answer["differences"] = json!(errors);
     Ok(answer)
 }
@@ -1245,13 +1256,52 @@ mod tests {
         for pointer in [
             "/response/request_id",
             "/request/base",
+            "/request/candidate",
+            "/response/evidence/base",
+            "/response/evidence/candidate",
             "/response/evidence/plan/binding/run",
             "/response/evidence/plan/binding/config",
+            "/response/evidence/plan/binding/base",
+            "/response/evidence/plan/binding/candidate",
             "/response/evidence/executed/0/receipt/plan",
+            "/response/evidence/executed/1/receipt/operation",
         ] {
             let mut wrong = report.clone();
             *wrong.pointer_mut(pointer).unwrap() = json!("wrong");
             assert!(check(&wrong).is_err(), "{pointer}");
+        }
+        let mut wrong = report.clone();
+        wrong["response"]["request_id"] = json!("earlier");
+        wrong["request"]["config_sha256"] = Value::Null;
+        assert_eq!(
+            check(&wrong).unwrap_err(),
+            "standalone request, response or plan binding mismatch"
+        );
+        for path in [
+            "other/file",
+            ".chrono-harness/",
+            ".chrono-harness/./a",
+            ".chrono-harness/a//b",
+            ".chrono-harness/../a",
+        ] {
+            let mut wrong = report.clone();
+            wrong["request"]["config_path"] = json!(path);
+            assert_eq!(check(&wrong).unwrap_err(), "invalid standalone config path");
+            let mut wrong = report.clone();
+            wrong["response"]["evidence"]["git_facts"]["config_path"] = json!(path);
+            assert_eq!(check(&wrong).unwrap_err(), "invalid registered config path");
+        }
+        for (key, value) in [
+            ("selected", json!([])),
+            ("changed_paths", json!(["other"])),
+            ("removed", json!({"other":{}})),
+        ] {
+            let mut wrong = report.clone();
+            wrong["response"]["evidence"][key] = value;
+            assert_eq!(
+                check(&wrong).unwrap()["differences"],
+                json!(["selection or delta differs from execution"])
+            );
         }
         for ops in [json!([run("read")]), json!([run("write"), run("read")])] {
             let mut wrong = report.clone();
@@ -1275,6 +1325,23 @@ mod tests {
         let result = inspect(&report).unwrap();
         assert_eq!(result["status"], "matched");
         assert_eq!(result["execution_status"], "warn");
+        let mut duplicate = report.clone();
+        duplicate["tests"]["executed"] = json!([run("read"), run("read")]);
+        assert_eq!(
+            inspect(&duplicate).unwrap_err(),
+            "ambiguous or mismatched receipt: read"
+        );
+        let mut wrong = report.clone();
+        wrong["tests"]["plan"] = json!("other");
+        assert_eq!(
+            inspect(&wrong).unwrap_err(),
+            "report plan identity differs from its endpoints"
+        );
+        for key in ["delta", "retired_tests"] {
+            let mut wrong = report.clone();
+            wrong["impact"][key] = json!(["other"]);
+            assert_eq!(inspect(&wrong).unwrap()["status"], "blocked");
+        }
         report["tests"]["executed"] = json!([run("write"), run("read")]);
         assert_eq!(inspect(&report).unwrap()["status"], "blocked");
         report["tests"]["executed"] = json!([run("write")]);
