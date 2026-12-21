@@ -359,31 +359,53 @@ pub fn acquisition_balance(
     }
 }
 
-/// Neither a stale positive observation nor an unreadable objection grants trust.
+pub enum Observation {
+    Support,
+    Objection,
+    Correction,
+    Unavailable,
+    InvalidKind,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(valid =>
+    ensures valid == (issued < expires)
+))]
+pub fn valid_interval(issued: u64, expires: u64) -> bool {
+    issued < expires
+}
+
+/// Once admitted, an objection survives expiry, withdrawal and loss of access.
 #[cfg_attr(verus_keep_ghost, verus_spec(result =>
     ensures
-        (result == 0) == !(authority && scope),
-        (result == 1) == (authority && scope && positive && current && readable && !withdrawn),
-        (result == 2) == (authority && scope && !positive && !corrected),
-        (result == 3) == (authority && scope && ((positive && !(current && readable && !withdrawn)) || (!positive && corrected)))
+        (result is InvalidKind) == !(kind@ == "supports"@ || kind@ == "corrects"@ || kind@ == "refutes"@),
+        (result is Objection) == (kind@ == "refutes"@ && authority && scope && issued <= at),
+        (result is Support) == (kind@ == "supports"@ && authority && scope &&
+            issued <= at && at < expires && readable && !withdrawn),
+        (result is Correction) == (kind@ == "corrects"@ && authority && scope &&
+            issued <= at && at < expires && readable && !withdrawn)
 ))]
 pub fn observation(
+    kind: &str,
     authority: bool,
     scope: bool,
-    positive: bool,
-    current: bool,
+    issued: u64,
+    expires: u64,
+    at: u64,
     readable: bool,
     withdrawn: bool,
-    corrected: bool,
-) -> u8 {
-    if !authority || !scope {
-        0
-    } else if positive && current && readable && !withdrawn {
-        1
-    } else if !positive && !corrected {
-        2
+) -> Observation {
+    if kind != "supports" && kind != "corrects" && kind != "refutes" {
+        Observation::InvalidKind
+    } else if !authority || !scope || issued > at {
+        Observation::Unavailable
+    } else if kind == "refutes" {
+        Observation::Objection
+    } else if at >= expires || !readable || withdrawn {
+        Observation::Unavailable
+    } else if kind == "corrects" {
+        Observation::Correction
     } else {
-        3
+        Observation::Support
     }
 }
 
