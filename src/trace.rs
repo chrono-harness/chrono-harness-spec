@@ -5,6 +5,10 @@ use crate::catalog_policy::{
     terminal_process, trace_source,
 };
 use crate::catalog_policy::{
+    archive_scope, earlier_report, gathered_archive, operation_receipt, producer_attempt,
+    unique_report,
+};
+use crate::catalog_policy::{
     producer_identity, run_identity, selected_operation, standalone_failure, standalone_identity,
     trace_input, without_operation,
 };
@@ -64,7 +68,7 @@ pub fn sha(bytes: &[u8]) -> String {
         .collect()
 }
 
-// verus-boundary aae56a3e28efb0f0f12813aa426c3f9ffc91a2e49acd411e2040cec88adf1f11 Selects a unique named record and preserves its array locator.
+// verus-boundary fa6874cea8fa5a7806a5f7ed16bf28f2fdb73126b9329f28258fee855c157465 Supply matching JSON rows with their array locators to unique_report.
 fn row<'a>(list: &'a Value, unit: &str, source: &str) -> Result<(usize, &'a Value)> {
     let mut matches = list
         .as_array()
@@ -72,13 +76,8 @@ fn row<'a>(list: &'a Value, unit: &str, source: &str) -> Result<(usize, &'a Valu
         .iter()
         .enumerate()
         .filter(|(_, v)| v["unit"] == unit);
-    let hit = matches
-        .next()
-        .ok_or_else(|| format!("{source}: missing {unit}"))?;
-    if matches.next().is_some() {
-        return Err(format!("{source}: duplicate {unit}"));
-    }
-    Ok(hit)
+    unique_report(matches.next(), matches.next().is_some())
+        .map_err(|reason| format!("{source}: {reason} {unit}"))
 }
 
 // verus-boundary fdb65a75fa530ce194b3f6b643f65a81afe9ac2f510962a4f71f137dc6324146 Hash supplied bytes and serialize first_difference and archive_state with the manifest digest.
@@ -112,33 +111,31 @@ fn member(root: &Path, relative: &Path) -> Result<Vec<u8>> {
     std::fs::read(file).map_err(|e| format!("{}: {e}", relative.display()))
 }
 
-// verus-boundary 1abbdeec541f9706d00b4585e0a3da08616448a4d70c5f01d33feef4eac3be47 Reads the two versions of the native production locator, without assigning the current job identity to an older upload.
+// verus-boundary 3e16caef0237b98fca25f75196802e08fec0011069a41029e2474b1809292b25 Decode the production locator and serialize the reuse observation from producer_attempt.
 fn attempt(unit: &Value, run: u64, name: &str, digest: &Value) -> Result<Value> {
     let a = unit["attempt"]
         .as_u64()
         .filter(|&a| a > 0)
         .ok_or("missing production attempt")?;
-    if run == 0 || unit["run"] != run {
-        return Err("wrong run in gather units".into());
-    }
     let latest = unit["latest_job_attempt"].as_u64();
-    if unit.get("latest_job_attempt").is_some()
+    let extended = unit.get("latest_job_attempt").is_some()
         || unit.get("artifact").is_some()
-        || unit.get("report_sha256").is_some()
-    {
-        if latest.is_none_or(|n| n < a)
-            || unit["artifact"] != format!("chrono-unit-{name}-{run}-{a}")
-            || &unit["report_sha256"] != digest
-        {
-            return Err("producer attempt, artifact or digest mismatch".into());
-        }
-    }
+        || unit.get("report_sha256").is_some();
+    let reused = producer_attempt(
+        run,
+        unit["run"] == run,
+        a,
+        latest,
+        extended,
+        unit["artifact"] == format!("chrono-unit-{name}-{run}-{a}"),
+        &unit["report_sha256"] == digest,
+    )?;
     Ok(
-        json!({"attempt":a,"latest_job_attempt":latest,"reused":latest.map(|n|n>a),"job":unit["job_id"],"job_status":unit["conclusion"],"artifact":unit["artifact"]}),
+        json!({"attempt":a,"latest_job_attempt":latest,"reused":reused,"job":unit["job_id"],"job_status":unit["conclusion"],"artifact":unit["artifact"]}),
     )
 }
 
-// verus-boundary 05c1cf5f31e72f6945d62c34b9a0b21d4eb3d46e4bf6c71d26bc087e42e78c32 Decodes recorded operations and process outcomes without copying arguments, logs or environment variables.
+// verus-boundary 2ff9ec2b19f495b62151999b6b01f60186e9218c2f7f5d696bd49f3916cf3e12 Pass native receipt field comparisons to operation_receipt and retain process outcomes and locators.
 fn operations(report: &Value) -> Result<Vec<Value>> {
     let mut out = vec![];
     for (i, op) in report["tests"]["executed"]
@@ -149,9 +146,11 @@ fn operations(report: &Value) -> Result<Vec<Value>> {
     {
         let receipt = &op["receipt"];
         let process = &receipt["process"];
-        if !op["operation"].is_string()
-            || (!receipt.is_null() && receipt["operation"] != op["operation"])
-        {
+        if !operation_receipt(
+            op["operation"].is_string(),
+            !receipt.is_null(),
+            receipt["operation"] == op["operation"],
+        ) {
             return Err(format!("operation mismatch at tests/executed/{i}"));
         }
         out.push(json!({"source":format!("check.json#/tests/executed/{i}"),"operation":op["operation"],"status":op["status"],"original":op["original"],
@@ -160,18 +159,19 @@ fn operations(report: &Value) -> Result<Vec<Value>> {
     Ok(out)
 }
 
-// verus-boundary 3c6626e85af1e4180d3d6030bb89db08b77b5a3ceab9d857788b6567de6f5897 Decodes caller-authenticated archives and checks the manifest locators, scopes, digests and report identities.
+// verus-boundary 379ed38e16082e71b76b563ae534fb53c79ed91c38bf40aafdc3b96f447167ed Read caller-authenticated manifests, paths and digests for gathered_archive, earlier_report and archive_scope and join the selected report.
 fn inspect(opts: &Archive<'_>) -> Result<Value> {
     let read = |name: &str| member(&opts.collection, Path::new(name));
     let gather = unique_json(&read("gather.json")?)?;
     let g = &gather["result"];
-    if gather["schema"] != "chrono-ci-gather/v1"
-        || gather["repository"] != opts.repository
-        || !valid_oid(&opts.candidate)
-        || g["candidate"] != opts.candidate
-        || g["status"] != "gathered-unjudged"
-        || !g["base"].as_str().is_some_and(valid_oid)
-    {
+    if !gathered_archive(
+        gather["schema"] == "chrono-ci-gather/v1",
+        gather["repository"] == opts.repository,
+        valid_oid(&opts.candidate),
+        g["candidate"] == opts.candidate,
+        g["status"] == "gathered-unjudged",
+        g["base"].as_str().is_some_and(valid_oid),
+    ) {
         return Err(
             "gather.json: expected matching repository, candidate, base and completed gathering"
                 .into(),
@@ -190,21 +190,14 @@ fn inspect(opts: &Archive<'_>) -> Result<Value> {
     let (i, u) = row(&g["units"], &opts.unit, "gather.json#/result/units")?;
     let (j, r) = row(&manifest["reports"], &opts.unit, "manifest.json#/reports")?;
     let mut producer = attempt(u, opts.run, &opts.unit, &r["sha256"])?;
-    if producer["attempt"]
-        .as_u64()
-        .is_none_or(|a| a > opts.collection_attempt)
-        || producer["latest_job_attempt"]
-            .as_u64()
-            .is_some_and(|n| n > opts.collection_attempt)
-    {
-        return Err("attempt later than collection".into());
-    }
+    let earlier = earlier_report(
+        producer["attempt"].as_u64(),
+        producer["latest_job_attempt"].as_u64(),
+        opts.collection_attempt,
+    )
+    .ok_or("attempt later than collection")?;
     producer["collection_attempt"] = json!(opts.collection_attempt);
-    producer["from_earlier_attempt"] = json!(
-        producer["attempt"]
-            .as_u64()
-            .is_some_and(|n| n < opts.collection_attempt)
-    );
+    producer["from_earlier_attempt"] = json!(earlier);
     let path = r["path"].as_str().ok_or("missing report path")?;
     let prefix = g["manifest_path"]
         .as_str()
@@ -241,15 +234,14 @@ fn inspect(opts: &Archive<'_>) -> Result<Value> {
             return Err("check.json: base or candidate mismatch".into());
         }
     }
-    if unit["execution_scope"]["unit"] != opts.unit
-        || unit["execution_scope"]["kind"] != "unit"
-        || aggregate["execution_scope"]["kind"] != "collect"
-        || aggregate["execution_scope"]["manifest"] != g["manifest_path"]
-        || !r["runner_sha256"].is_string()
-        || unit["runner"]["sha256"] != r["runner_sha256"]
-        || !r["judge_sha256"].is_string()
-        || unit["judge_sha256"] != r["judge_sha256"]
-    {
+    if !archive_scope(
+        unit["execution_scope"]["unit"] == opts.unit,
+        unit["execution_scope"]["kind"] == "unit",
+        aggregate["execution_scope"]["kind"] == "collect",
+        aggregate["execution_scope"]["manifest"] == g["manifest_path"],
+        r["runner_sha256"].is_string() && unit["runner"]["sha256"] == r["runner_sha256"],
+        r["judge_sha256"].is_string() && unit["judge_sha256"] == r["judge_sha256"],
+    ) {
         return Err("check.json: unit, scope or tool identity mismatch".into());
     }
     let input = &unit["effective_inputs"]["identity"];
@@ -759,6 +751,45 @@ mod tests {
             assert_eq!(assess("report-bytes/v1", &trace)["state"], "unknown");
             trace["operations"][0]["process"][field] = Value::Null;
         }
+    }
+    #[test]
+    fn a_unique_row_preserves_the_original_index() {
+        let rows = json!([{"unit":"a"},{"unit":"b"}]);
+        let (index, selected) = row(&rows, "b", "manifest").unwrap();
+        assert_eq!(index, 1);
+        assert_eq!(selected, &rows[1]);
+        assert_eq!(
+            row(&rows, "c", "manifest").unwrap_err(),
+            "manifest: missing c"
+        );
+        let repeated = json!([{"unit":"b"},{"unit":"b"}]);
+        assert_eq!(
+            row(&repeated, "b", "manifest").unwrap_err(),
+            "manifest: duplicate b"
+        );
+    }
+    #[test]
+    fn neither_job_nor_producer_can_postdate_collection() {
+        assert_eq!(earlier_report(None, Some(1), 1), None);
+        assert_eq!(earlier_report(Some(1), Some(3), 2), None);
+        assert_eq!(earlier_report(Some(3), None, 2), None);
+        assert_eq!(earlier_report(Some(2), None, 2), Some(false));
+        assert_eq!(earlier_report(Some(1), Some(2), 2), Some(true));
+        let mut unit = json!({"attempt":1,"run":4,"latest_job_attempt":1,"artifact":"chrono-unit-x-4-1","report_sha256":"d"});
+        assert_eq!(
+            attempt(&unit, 4, "x", &json!("d")).unwrap()["reused"],
+            false
+        );
+        unit["artifact"] = json!("chrono-unit-x-4-2");
+        assert!(attempt(&unit, 4, "x", &json!("d")).is_err());
+        unit.as_object_mut().unwrap().remove("latest_job_attempt");
+        assert!(attempt(&unit, 4, "x", &json!("d")).is_err());
+    }
+    #[test]
+    fn neither_tool_identity_can_replace_the_other() {
+        assert!(archive_scope(true, true, true, true, true, true));
+        assert!(!archive_scope(true, true, true, true, false, true));
+        assert!(!archive_scope(true, true, true, true, true, false));
     }
     #[test]
     fn missing_production_fields_cannot_be_inferred_from_a_job() {

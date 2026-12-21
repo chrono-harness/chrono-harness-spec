@@ -373,6 +373,112 @@ pub fn run_identity(schema: bool, repository: bool, run: bool, attempt: bool) ->
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(result =>
+    ensures result == match found {
+        None => Err("missing"),
+        Some(row) => if another { Err("duplicate") } else { Ok(row) },
+    }
+))]
+pub fn unique_report<T>(found: Option<T>, another: bool) -> Result<T, &'static str> {
+    let Some(row) = found else {
+        return Err("missing");
+    };
+    if another { Err("duplicate") } else { Ok(row) }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result =>
+    ensures
+        result.is_ok() == (run > 0 && matches && (!extended ||
+            ((latest matches Some(n) && n >= producer) && artifact && digest))),
+        result.is_ok() ==> match latest {
+            Some(n) => result == Ok(Some(n > producer)),
+            None => result == Ok(None),
+        },
+        (run == 0 || !matches) ==> result == Err("wrong run in gather units")
+))]
+pub fn producer_attempt(
+    run: u64,
+    matches: bool,
+    producer: u64,
+    latest: Option<u64>,
+    extended: bool,
+    artifact: bool,
+    digest: bool,
+) -> Result<Option<bool>, &'static str> {
+    if run == 0 || !matches {
+        return Err("wrong run in gather units");
+    }
+    let reused = match latest {
+        Some(n) => Some(n > producer),
+        None => None,
+    };
+    if extended
+        && (!artifact
+            || !digest
+            || match latest {
+                Some(n) => n < producer,
+                None => true,
+            })
+    {
+        return Err("producer attempt, artifact or digest mismatch");
+    }
+    Ok(reused)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result =>
+    ensures
+        result.is_some() == ((producer matches Some(a) && a <= collection)
+            && (latest matches Some(n) ==> n <= collection)),
+        result.is_some() ==> (result == Some(producer.unwrap() < collection))
+))]
+pub fn earlier_report(producer: Option<u64>, latest: Option<u64>, collection: u64) -> Option<bool> {
+    let Some(a) = producer else { return None };
+    if a > collection {
+        return None;
+    }
+    if let Some(n) = latest {
+        if n > collection {
+            return None;
+        }
+    }
+    Some(a < collection)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result =>
+    ensures result == (operation && (!present || same))
+))]
+pub fn operation_receipt(operation: bool, present: bool, same: bool) -> bool {
+    operation && (!present || same)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result =>
+    ensures result == (schema && repository && oid && candidate && gathered && base)
+))]
+pub fn gathered_archive(
+    schema: bool,
+    repository: bool,
+    oid: bool,
+    candidate: bool,
+    gathered: bool,
+    base: bool,
+) -> bool {
+    schema && repository && oid && candidate && gathered && base
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result =>
+    ensures result == (unit && production && collection && manifest && runner && judge)
+))]
+pub fn archive_scope(
+    unit: bool,
+    production: bool,
+    collection: bool,
+    manifest: bool,
+    runner: bool,
+    judge: bool,
+) -> bool {
+    unit && production && collection && manifest && runner && judge
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result =>
     ensures result == (unique && unit && job &&
         (attempt matches Some(a) && 0 < a <= collection))
 ))]
