@@ -20,6 +20,49 @@ pub fn separate_provider_reader(explicit: bool, recognized: bool) -> Option<bool
     }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(accepted =>
+    ensures accepted == (pinned && (locale@ == "en"@ || locale@ == "zh-CN"@))
+))]
+pub fn host_locale(pinned: bool, locale: &str) -> bool {
+    pinned && (locale == "en" || locale == "zh-CN")
+}
+
+pub enum CatalogSource<'a, T> {
+    Candidate(&'a T),
+    Entry,
+    Pinned(&'a str),
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(source =>
+    ensures source == match candidate {
+        Some(path) => Some(CatalogSource::Candidate(path)),
+        None => if entry {
+            Some(CatalogSource::Entry)
+        } else {
+            match pin {
+                Some(oid) => Some(CatalogSource::Pinned(oid)),
+                None => None,
+            }
+        },
+    }
+))]
+pub fn catalog_source<'a, T>(
+    entry: bool,
+    candidate: Option<&'a T>,
+    pin: Option<&'a str>,
+) -> Option<CatalogSource<'a, T>> {
+    if let Some(path) = candidate {
+        return Some(CatalogSource::Candidate(path));
+    }
+    if entry {
+        return Some(CatalogSource::Entry);
+    }
+    match pin {
+        Some(oid) => Some(CatalogSource::Pinned(oid)),
+        None => None,
+    }
+}
+
 /// An observed host may only attach to its own immutable source and revision.
 #[cfg_attr(verus_keep_ghost, verus_spec(result =>
     ensures result == (same_owner && same_revision && same_catalog && same_selection && same_guide)

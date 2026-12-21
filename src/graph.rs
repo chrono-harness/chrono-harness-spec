@@ -379,6 +379,48 @@ mod tests {
     }
 
     #[test]
+    fn catalog_candidates_never_fall_back_to_local_or_pinned_contents() {
+        let sample = Sample::new();
+        let path = sample.dir.join("override.json");
+        let overrides = [("main".into(), path.clone()), ("pr".into(), path.clone())];
+        let mut catalogs = Catalogs::open(&sample.dir, None, &overrides, &sample).unwrap();
+        for repo in [MAIN, REPO] {
+            assert!(catalogs.load(repo).unwrap_err().contains("override.json"));
+        }
+        let doc = catalog(MAIN, vec![row("main/alternate", &[])]);
+        fs::write(&path, doc.to_string()).unwrap();
+        assert_eq!(catalogs.load(MAIN).unwrap(), &doc);
+        assert!(catalogs.load(REPO).unwrap_err().contains("override.json"));
+        assert!(
+            catalogs
+                .load("unknown")
+                .unwrap_err()
+                .contains("unknown product")
+        );
+        assert!(sample.reads.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn host_locale_requires_a_pinned_repository_and_exact_language() {
+        let sample = Sample::new();
+        let write = |hosts: Value| {
+            let index = json!({"schema":1,"repositories":{REPO:SHA},"hosts":hosts});
+            fs::write(sample.dir.join("sources.json"), index.to_string()).unwrap();
+        };
+        for lang in ["en", "zh-CN"] {
+            write(json!({REPO:lang}));
+            let catalogs = Catalogs::open(&sample.dir, None, &[], &sample).unwrap();
+            assert_eq!(catalogs.hosts[REPO], lang);
+        }
+        for hosts in [json!({MAIN:"en"}), json!({REPO:"zh"}), json!({REPO:null})] {
+            write(hosts);
+            assert!(matches!(Catalogs::open(&sample.dir, None, &[], &sample),
+                Err(e) if e.contains("unbound host or invalid locale")));
+        }
+        assert!(sample.reads.lock().unwrap().is_empty());
+    }
+
+    #[test]
     fn only_the_entry_index_selects_a_separate_provider_reader() {
         let mut sample = Sample::new();
         let mut default = Catalogs::open(&sample.dir, None, &[], &sample).unwrap();
