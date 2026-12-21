@@ -2,8 +2,8 @@
 use crate::catalog::{Result, unique_json};
 use crate::catalog_policy::{
     Observation, Origin, adoption_identity, advance_queue, bound_correction, claim_status,
-    covers_graph, fresh_origin, live_trace, observation, origin, original_verdict, path_ready,
-    reassess, reuse_evaluation, same_premises, valid_interval,
+    covers_graph, fresh_origin, live_trace, missing_premises, observation, origin,
+    original_verdict, path_ready, reassess, reuse_evaluation, same_premises, valid_interval,
 };
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -234,7 +234,7 @@ fn order(claims: &BTreeMap<String, Claim>) -> Result<Vec<String>> {
     Ok(sorted)
 }
 
-// verus-boundary fefb0f7d77880f7047bba4442abc602f3a0e171b8a3c858a8439bf08d152aedd Supply receipt equality and path observations to reuse_evaluation and claim_status and serialize the changed rows.
+// verus-boundary d2946029f2f6365ae13cd199b6024b41c456ad2928bbf68ef77fb5c365b0bf13 Observe receipts and path availability in declaration order for reuse_evaluation, path_ready, missing_premises and claim_status. Serialize changed rows.
 fn evaluate(
     claims: &BTreeMap<String, Claim>,
     sorted: &[String],
@@ -269,12 +269,7 @@ fn evaluate(
             if path_ready(&available) {
                 complete.push(path)
             } else {
-                missing.push(
-                    path.iter()
-                        .zip(&available)
-                        .filter_map(|(id, ok)| (!ok).then_some(id))
-                        .collect::<Vec<_>>(),
-                )
+                missing.push(missing_premises(path, &available))
             }
         }
         let (status, reusable) = claim_status(
@@ -586,6 +581,28 @@ mod tests {
             assert!(!local["evaluated"].as_array().unwrap().contains(&json!("d")));
             base = local;
         }
+    }
+    #[test]
+    fn withdrawal_keeps_missing_occurrences_in_each_declared_path() {
+        let (mut policy, records) = setup();
+        policy["output"]["any"] = json!([["c", "a", "b", "c"], ["a", "d"], ["b", "a"]]);
+        let initial = admit(&policy, &records, 2, &BTreeSet::new()).unwrap();
+        let sorted = order(&initial).unwrap();
+        let base = evaluate(&initial, &sorted, None);
+        let original = &base["claims"]["output"];
+        assert_eq!(original["complete"], policy["output"]["any"]);
+        assert_eq!(original["missing"], json!([]));
+        let lost = BTreeSet::from(["b".to_owned(), "c".to_owned()]);
+        let remaining = admit(&policy, &records, 2, &lost).unwrap();
+        let partial = evaluate(&remaining, &sorted, Some(&base));
+        let row = &partial["claims"]["output"];
+        assert_eq!(row["complete"], json!([["a", "d"]]));
+        assert_eq!(row["missing"], json!([["c", "b", "c"], ["b"]]));
+        assert_eq!(row["reusable"], true);
+        assert_eq!(
+            partial["claims"],
+            evaluate(&remaining, &sorted, None)["claims"]
+        );
     }
     #[test]
     fn each_complete_alternative_survives_independently() {

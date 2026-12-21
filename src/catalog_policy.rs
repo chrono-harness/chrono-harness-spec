@@ -1352,6 +1352,41 @@ pub fn closed_set(arcs: &[(usize, usize)], depth: &[usize]) -> bool {
     true
 }
 
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn gaps<T>(path: Seq<T>, ready: Seq<bool>, n: nat) -> Seq<T>
+        decreases n
+    {
+        if n == 0 { Seq::empty() }
+        else {
+            let prior = gaps(path, ready, (n-1) as nat);
+            if ready[n-1] { prior } else { prior.push(path[n-1]) }
+        }
+    }
+}
+
+/// Preserve every missing occurrence in the order declared by the receiver.
+#[cfg_attr(verus_keep_ghost, verus_spec(out =>
+    requires path.len() == ready.len(),
+    ensures out@.map_values(|id: &T| *id) == gaps(path@, ready@, path.len() as nat)
+))]
+pub fn missing_premises<'a, T>(path: &'a [T], ready: &[bool]) -> Vec<&'a T> {
+    let mut missing = Vec::new();
+    let mut i = 0;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant i <= path.len(), path.len() == ready.len(),
+            missing@.map_values(|id: &T| *id) == gaps(path@, ready@, i as nat),
+        decreases path.len() - i
+    ))]
+    while i < path.len() {
+        if !ready[i] {
+            missing.push(&path[i]);
+        }
+        i += 1;
+    }
+    missing
+}
+
 /// Each deduction is a nonempty conjunction, independent of other alternatives.
 #[cfg_attr(verus_keep_ghost, verus_spec(ok =>
     ensures ok == (premises.len()>0 && forall|i:int| 0<=i<premises.len() ==> #[trigger] premises@[i])
