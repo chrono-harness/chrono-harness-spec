@@ -13,7 +13,7 @@ fn dependencies(row: &Value) -> Vec<String> {
         .collect()
 }
 
-// verus-boundary 325b2fafd37d5c6a2f2580d5f234a24f3519675db03d9e95a484a23beddd1571 Resolves request IDs against Catalogs and serializes named graph results; impacted checks every ordered predecessor and computes the marks for each returned edge.
+// verus-boundary d14680ec07b4a425cd5399917a45b650f4c6bd5a44b0fa36ace50bab28fcd4cf Resolve catalog IDs and use query_node and query_edges to project ordered ranks and reached edges into JSON.
 pub fn query(catalogs: &mut Catalogs<'_>, command: &str, argument: Option<&str>) -> Result<Value> {
     if command == "list" {
         if let Some(product) = argument {
@@ -88,11 +88,11 @@ pub fn query(catalogs: &mut Catalogs<'_>, command: &str, argument: Option<&str>)
             .iter()
             .map(|dep| positions[dep.as_str()])
             .collect();
-        let reached =
-            catalog_policy::impacted(command == "needs" || node == id, &prerequisites, &marks)
+        let (reached, include) =
+            catalog_policy::query_node(command == "needs", node == id, &prerequisites, &marks)
                 .ok_or_else(|| format!("prerequisite of {node} occurs after its consumer"))?;
         marks.push(reached);
-        if reached && node != id {
+        if include {
             related.push(node);
         }
     }
@@ -104,11 +104,9 @@ pub fn query(catalogs: &mut Catalogs<'_>, command: &str, argument: Option<&str>)
     }
     let mut edges = Vec::new();
     for (node, marked) in order.iter().zip(&marks) {
-        if *marked {
-            for dep in &graph.nodes[node] {
-                if marks[positions[dep.as_str()]] {
-                    edges.push([node, dep]);
-                }
+        for dep in catalog_policy::query_edges(*marked, &graph.nodes[node]) {
+            if marks[positions[dep.as_str()]] {
+                edges.push([node, dep]);
             }
         }
     }
@@ -126,7 +124,7 @@ impl Graph {
         self.insertion.push(id.clone());
         self.nodes.insert(id, deps);
     }
-    // verus-boundary f2c27601bf2c5f9a2d9c1fe5a2a2b9cb028ef8d3c6930ccfbd3a24fe1c9c15be Maps named edges to Kahn queue and map operations; consume_predecessor controls readiness, covers_graph governs completion, and impacted validates every emitted rank before use.
+    // verus-boundary cc9faf5515bc3261d4156a4e43c075fe84f4cd63c0fa7bb4d7e3babe21c7cf2a Supply named edges and queue storage to advance_queue and covers_graph and format a blocked chain on failure.
     fn topological(&self) -> Result<Vec<String>> {
         let mut sequence = Vec::new();
         let mut seen = HashSet::new();
@@ -154,9 +152,10 @@ impl Graph {
             if let Some(parents) = dependents.get(node) {
                 for parent in parents {
                     let count = pending.get_mut(parent).unwrap();
-                    *count = catalog_policy::consume_predecessor(*count)
+                    let (remaining, enqueue) = catalog_policy::advance_queue(*count)
                         .ok_or_else(|| format!("extra dependency for {parent}"))?;
-                    if *count == 0 {
+                    *count = remaining;
+                    if enqueue {
                         ready.push_back(parent);
                     }
                 }
@@ -292,6 +291,27 @@ mod tests {
         let partial = crate::concepts::query(&mut c, &local).unwrap();
         assert_ne!(partial["gaps"], json!([]));
         assert_eq!(partial["nodes"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn partial_diamond_keeps_only_edges_between_reached_nodes() {
+        let sample = Sample::new();
+        let mut c = Catalogs::open(&sample.dir, Some(&sample.dir), &[], &sample).unwrap();
+        let impact = query(&mut c, "impact", Some("pr/left")).unwrap();
+        assert_eq!(impact["related"], json!([ROOT]));
+        assert_eq!(impact["edges"], json!([[ROOT, "pr/left"]]));
+        let needs = query(&mut c, "needs", Some("pr/left")).unwrap();
+        assert_eq!(needs["related"], json!(["pr/base"]));
+        assert_eq!(needs["edges"], json!([["pr/left", "pr/base"]]));
+        let leaf = query(&mut c, "impact", Some(ROOT)).unwrap();
+        assert_eq!(leaf["related"], json!([]));
+        assert_eq!(leaf["edges"], json!([]));
+        assert_eq!(catalog_policy::query_node(true, false, &[1], &[true]), None);
+        assert!(catalog_policy::query_edges(false, &[1, 2]).is_empty());
+        assert_eq!(catalog_policy::query_edges(true, &[1, 2]), &[1, 2]);
+        assert_eq!(catalog_policy::advance_queue(2), Some((1, false)));
+        assert_eq!(catalog_policy::advance_queue(1), Some((0, true)));
+        assert_eq!(catalog_policy::advance_queue(0), None);
     }
 
     #[test]

@@ -425,6 +425,33 @@ pub fn impacted(root: bool, deps: &[usize], visited: &[bool]) -> Option<bool> {
     Some(hit)
 }
 
+/// Keep the queried node as an edge endpoint, but omit it from the related list.
+#[cfg_attr(verus_keep_ghost, verus_spec(result =>
+    ensures
+        result.is_some() == (forall|j:int| 0 <= j < deps.len() ==> #[trigger] deps@[j] < visited.len()),
+        result matches Some((mark, related)) ==> {
+            &&& mark == (needs || target || exists|j:int| 0 <= j < deps.len()
+                && #[trigger] deps@[j] < visited.len() && visited@[deps@[j] as int])
+            &&& related == (mark && !target)
+        }
+))]
+pub fn query_node(
+    needs: bool,
+    target: bool,
+    deps: &[usize],
+    visited: &[bool],
+) -> Option<(bool, bool)> {
+    let mark = impacted(needs || target, deps, visited)?;
+    Some((mark, mark && !target))
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result =>
+    ensures result@ == (if reached { dependencies@ } else { Seq::empty() })
+))]
+pub fn query_edges<T>(reached: bool, dependencies: &[T]) -> &[T] {
+    if reached { dependencies } else { &[] }
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(result =>
     ensures result == (v2 && removed && (ready || historical))
 ))]
@@ -521,6 +548,16 @@ pub fn accepts_pin(present: bool, is_main: bool, full_oid: bool) -> bool {
 ))]
 pub fn consume_predecessor(pending: usize) -> Option<usize> {
     pending.checked_sub(1)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result =>
+    ensures result.is_none() == (pending == 0),
+        result matches Some((remaining, enqueue)) ==>
+            remaining as int + 1 == pending && enqueue == (pending == 1)
+))]
+pub fn advance_queue(pending: usize) -> Option<(usize, bool)> {
+    let remaining = consume_predecessor(pending)?;
+    Some((remaining, remaining == 0))
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
