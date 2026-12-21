@@ -316,6 +316,49 @@ pub fn may_reuse(supported: bool, opposed: bool) -> bool {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(result =>
+    ensures result == (refutation && same_claim && same_source && same_scope &&
+        (original matches Some(time) && time < issued))
+))]
+pub fn bound_correction(
+    refutation: bool,
+    same_claim: bool,
+    same_source: bool,
+    same_scope: bool,
+    original: Option<u64>,
+    issued: u64,
+) -> bool {
+    let Some(time) = original else { return false };
+    refutation && same_claim && same_source && same_scope && time < issued
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result =>
+    requires receipts_same ==> compare.requires(()),
+    ensures !receipts_same ==> !result,
+        receipts_same ==> compare.ensures((), result)
+))]
+pub fn reuse_evaluation<F: FnOnce() -> bool>(receipts_same: bool, compare: F) -> bool {
+    receipts_same && compare()
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result =>
+    ensures
+        result.1 == ((direct || derived) && !opposed),
+        result.0@ == if direct || derived {
+            if opposed { "conflict"@ } else { "supported"@ }
+        } else if opposed { "refuted"@ } else { "unknown"@ }
+))]
+pub fn claim_status(direct: bool, derived: bool, opposed: bool) -> (&'static str, bool) {
+    let support = direct || derived;
+    let status = match (support, opposed) {
+        (false, false) => "unknown",
+        (true, false) => "supported",
+        (true, true) => "conflict",
+        (false, true) => "refuted",
+    };
+    (status, may_reuse(support, opposed))
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result =>
     ensures result == (0 < producer && producer <= latest && latest <= collection)
 ))]
 pub fn trace_order(producer: u64, latest: u64, collection: u64) -> bool {

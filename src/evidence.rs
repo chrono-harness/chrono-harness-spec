@@ -1,6 +1,9 @@
 //! Evaluate a finite receiver-declared scope. The caller authenticates observations.
 use crate::catalog::{Result, unique_json};
-use crate::catalog_policy::{may_reuse, observation, path_ready, same_premises};
+use crate::catalog_policy::{
+    advance_queue, bound_correction, claim_status, covers_graph, observation, path_ready,
+    reuse_evaluation, same_premises,
+};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -73,7 +76,7 @@ struct Claim {
     alternatives: Vec<Vec<String>>,
 }
 
-// verus-boundary 1deea19de634bab56d2061cdb1f89a8a02c231324369eeb4a916930acf3e25a9 Maps retained record IDs to the receiver's scope and authority, including targeted corrections.
+// verus-boundary 38ba4638fc8b3eb19068048a7cf334b5ea9240b6c76bed40b3d60adb3bedbfd4 Supply record fields and IDs to observation and bound_correction and retain the original rejection diagnostics.
 fn admit(
     policy: &Value,
     records: &Value,
@@ -153,14 +156,16 @@ fn admit(
             1 if kind == "corrects" => {
                 let old = name(record, "target")?;
                 let original = &records[old];
-                if original["kind"] == "refutes"
-                    && original["claim"] == claim
-                    && original["source"] == source
-                    && original["issued"].as_u64().is_some_and(|t| t < issued)
-                    && ["object", "revision", "purpose"]
+                if bound_correction(
+                    original["kind"] == "refutes",
+                    original["claim"] == claim,
+                    original["source"] == source,
+                    ["object", "revision", "purpose"]
                         .iter()
-                        .all(|s| original[*s] == record[*s])
-                {
+                        .all(|s| original[*s] == record[*s]),
+                    original["issued"].as_u64(),
+                    issued,
+                ) {
                     corrections.insert(old.to_string(), id.clone());
                 } else {
                     target
@@ -193,7 +198,7 @@ fn admit(
     Ok(claims)
 }
 
-// verus-boundary 21b9912a1c05b55e8318936260009c02170b6833556d17bc842eeaeff47e25f2 Indexes named prerequisites from the receiver file. Kahn order rejects self-support and missing names.
+// verus-boundary f67ce62c73e891d08545bfc161c110d8448e1cfb594d978e5c4111ca8143b756 Map named prerequisites and queue storage to advance_queue and covers_graph.
 fn order(claims: &BTreeMap<String, Claim>) -> Result<Vec<String>> {
     let mut count = BTreeMap::new();
     let mut uses: BTreeMap<&String, Vec<&String>> = BTreeMap::new();
@@ -216,19 +221,21 @@ fn order(claims: &BTreeMap<String, Claim>) -> Result<Vec<String>> {
         sorted.push(k.clone());
         for child in uses.get(k).into_iter().flatten() {
             let left = count.get_mut(*child).unwrap();
-            *left -= 1;
-            if *left == 0 {
+            let (remaining, enqueue) =
+                advance_queue(*left).ok_or_else(|| format!("extra prerequisite for {child}"))?;
+            *left = remaining;
+            if enqueue {
                 ready.insert(*child);
             }
         }
     }
-    if sorted.len() != claims.len() {
+    if !covers_graph(sorted.len(), claims.len()) {
         return Err("circular claim dependency".into());
     }
     Ok(sorted)
 }
 
-// verus-boundary b96ca329a95f3f6d8a8de90903a6edec649c0ab1c57d5f652d1fa5e0276a76d8 Projects complete paths, blocked premises and original IDs into the public report.
+// verus-boundary fefb0f7d77880f7047bba4442abc602f3a0e171b8a3c858a8439bf08d152aedd Supply receipt equality and path observations to reuse_evaluation and claim_status and serialize the changed rows.
 fn evaluate(
     claims: &BTreeMap<String, Claim>,
     sorted: &[String],
@@ -241,8 +248,8 @@ fn evaluate(
         let claim = &claims[key];
         let receipts = json!({"support":claim.support,"objections":claim.objections,"rejected":claim.rejected});
         if let Some(base) = baseline {
-            if receipts == base["claims"][key]["receipts"]
-                && claim.alternatives.iter().all(|path| {
+            if reuse_evaluation(receipts == base["claims"][key]["receipts"], || {
+                claim.alternatives.iter().all(|path| {
                     let prior: Vec<_> = path
                         .iter()
                         .map(|d| base["claims"][d]["reusable"] == true)
@@ -250,7 +257,7 @@ fn evaluate(
                     let now: Vec<_> = path.iter().map(|d| rows[d]["reusable"] == true).collect();
                     same_premises(&prior, &now)
                 })
-            {
+            }) {
                 rows[key] = base["claims"][key].clone();
                 continue;
             }
@@ -271,15 +278,12 @@ fn evaluate(
                 )
             }
         }
-        let support = !claim.support.is_empty() || !complete.is_empty();
-        let opposed = !claim.objections.is_empty();
-        let status = match (support, opposed) {
-            (false, false) => "unknown",
-            (true, false) => "supported",
-            (true, true) => "conflict",
-            (false, true) => "refuted",
-        };
-        rows[key] = json!({"receipts":receipts,"complete":complete,"missing":missing,"status":status,"reusable":may_reuse(support,opposed)});
+        let (status, reusable) = claim_status(
+            !claim.support.is_empty(),
+            !complete.is_empty(),
+            !claim.objections.is_empty(),
+        );
+        rows[key] = json!({"receipts":receipts,"complete":complete,"missing":missing,"status":status,"reusable":reusable});
         if let Some(base) = baseline {
             if base["claims"][key] != rows[key] {
                 changed.insert(key.clone());
@@ -543,6 +547,47 @@ mod tests {
         records["fix"]["source"] = json!("other");
         assert_eq!(check(&records), "conflict");
     }
+    #[test]
+    fn correction_requires_a_newer_matching_refutation() {
+        let (mut policy, mut records) = setup();
+        policy["a"]["sources"] = json!(["owner", "other"]);
+        records["bad"] = records["a"].clone();
+        records["bad"]["kind"] = json!("refutes");
+        records["fix"] = records["a"].clone();
+        records["fix"]["kind"] = json!("corrects");
+        records["fix"]["target"] = json!("bad");
+        records["fix"]["issued"] = json!(2);
+        for (field, value) in [
+            ("issued", json!(1)),
+            ("source", json!("other")),
+            ("target", json!("a")),
+            ("target", json!("absent")),
+            ("claim", json!("b")),
+        ] {
+            let mut changed = records.clone();
+            changed["fix"][field] = value;
+            let facts = admit(&policy, &changed, 3, &BTreeSet::new()).unwrap();
+            assert_eq!(facts["a"].objections, BTreeSet::from(["bad".to_owned()]));
+            let key = changed["fix"]["claim"].as_str().unwrap();
+            assert_eq!(facts[key].rejected["fix"], "unbound correction");
+        }
+        let facts = admit(&policy, &records, 3, &BTreeSet::new()).unwrap();
+        assert!(facts["a"].objections.is_empty());
+    }
+
+    #[test]
+    fn direct_and_derived_support_do_not_override_an_objection() {
+        for (direct, derived) in [(true, false), (false, true), (true, true)] {
+            assert_eq!(claim_status(direct, derived, false), ("supported", true));
+            assert_eq!(claim_status(direct, derived, true), ("conflict", false));
+        }
+        assert_eq!(claim_status(false, false, false), ("unknown", false));
+        assert_eq!(claim_status(false, false, true), ("refuted", false));
+        assert!(!reuse_evaluation(false, || panic!("changed receipts")));
+        assert!(!reuse_evaluation(true, || false));
+        assert!(reuse_evaluation(true, || true));
+    }
+
     #[test]
     fn reject_cycles_and_out_of_scope_support() {
         let (mut policy, mut records) = setup();
