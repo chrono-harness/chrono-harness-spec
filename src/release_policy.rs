@@ -1,6 +1,79 @@
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
+#[cfg_attr(verus_keep_ghost, verus_spec(result =>
+    ensures result == (count == 1)
+))]
+pub fn unique_match(count: usize) -> bool {
+    count == 1
+}
+
+/// A request may carry an endpoint object or a direct commit.
+#[cfg_attr(verus_keep_ghost, verus_spec(selected =>
+    ensures selected == match commit { Some(id) => id, None => candidate }
+))]
+pub fn request_commit<'a, T>(candidate: &'a T, commit: Option<&'a T>) -> &'a T {
+    match commit {
+        Some(id) => id,
+        None => candidate,
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result =>
+    ensures result == (exit && operation)
+))]
+pub fn bound_execution(exit: bool, operation: bool) -> bool {
+    exit && operation
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result =>
+    ensures result == (host && tool && entry)
+))]
+pub fn execution_identity(host: bool, tool: bool, entry: bool) -> bool {
+    host && tool && entry
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(reason =>
+    ensures
+        reason.is_none() == (host && request && received && executed && (!runner || version)),
+        (!host || !request) ==> reason == Some("host revision"),
+        (host && request && !received) ==> reason == Some("received asset digest"),
+        (host && request && received && !executed) ==> reason == Some("executed binary digest"),
+        (host && request && received && executed && runner && !version) ==> reason == Some("runner version")
+))]
+pub fn adoption_mismatch(
+    host: bool,
+    request: bool,
+    received: bool,
+    executed: bool,
+    runner: bool,
+    version: bool,
+) -> Option<&'static str> {
+    if !host || !request {
+        Some("host revision")
+    } else if !received {
+        Some("received asset digest")
+    } else if !executed {
+        Some("executed binary digest")
+    } else if runner && !version {
+        Some("runner version")
+    } else {
+        None
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result =>
+    ensures (result@ == "adopted"@) == reason.is_none(),
+        (result@ == "mismatch"@) == reason.is_some()
+))]
+pub fn adoption_state(reason: Option<&str>) -> &'static str {
+    if reason.is_none() {
+        "adopted"
+    } else {
+        "mismatch"
+    }
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(out =>
     ensures (out == 1) == ready, (out == 2) == (!ready && planned), (out == 0) == (!ready && !planned)
 ))]

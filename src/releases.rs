@@ -1,7 +1,8 @@
 use crate::catalog::{Catalogs, FixedCatalogReader, GitCatalogReader, PREFIX, valid_tag};
 use crate::release_policy::{
-    historical_source, inherited_declaration, preview_positions, publication_case,
-    published_identity, tag_destination, version_destination,
+    adoption_mismatch, adoption_state, bound_execution, execution_identity, historical_source,
+    inherited_declaration, preview_positions, publication_case, published_identity,
+    tag_destination, unique_match, version_destination,
 };
 use percent_encoding::percent_decode_str;
 use serde_json::{Value, json};
@@ -42,7 +43,7 @@ pub struct Adoption {
     reverse: bool,
 }
 
-// verus-boundary c2df28fef54b30a42a278bc5ead0a0cce6012371a01bca0753b9e60035f565cd Locates a unique execution in native reports. Installed tool declarations are not executions.
+// verus-boundary c318ef1040869939425058df641869c40d925cdb509d5c6237dddb1eca1bffbd Read native runner fields and operation locators and pass observed process results to bound_execution and unique_match.
 fn used_tool(report: &Value, operation: Option<&str>) -> Result<Value> {
     let Some(op) = operation else {
         let r = &report["runner"];
@@ -66,13 +67,16 @@ fn used_tool(report: &Value, operation: Option<&str>) -> Result<Value> {
                 continue;
             }
             let p = &row["receipt"]["process"];
-            if !p["exit_code"].is_number() || row["receipt"]["operation"] != op {
+            if !bound_execution(
+                p["exit_code"].is_number(),
+                row["receipt"]["operation"] == op,
+            ) {
                 return Err(format!("unbound operation {op}"));
             }
             hits.push(json!({"operation":op,"entry":p["executable"],"sha256":p["sha256"],"exit_code":p["exit_code"],"source":format!("{pointer}/{i}/receipt/process")}));
         }
     }
-    if hits.len() != 1 {
+    if !unique_match(hits.len()) {
         return Err(format!(
             "expected one execution of {op}, found {}",
             hits.len()
@@ -81,45 +85,40 @@ fn used_tool(report: &Value, operation: Option<&str>) -> Result<Value> {
     Ok(hits.remove(0))
 }
 
-// verus-boundary a3b2183b54672838466557b9a5c9f532669c07fd0a31a87c09bd3d94e0f5c83e Joins a published asset, its independently received bytes and an authenticated execution report.
+// verus-boundary 15cc8dbe7a7a85199b6fe30ea5a1c435926aa32889630f1b07b9bf22bd0dfebc Decode the request endpoint for request_commit and supply the two commit identities and file digests to execution_identity, adoption_mismatch and adoption_state.
 fn join_asset(opts: &Adoption, asset: &Value, bytes: &[u8], report: &Value) -> Result<Value> {
     let digest = crate::trace::sha(bytes);
     let expected = asset["digest"]
         .as_str()
         .and_then(|s| s.strip_prefix("sha256:"))
         .ok_or("missing public asset digest")?;
-    let actual = report
+    let request = report["request"]
         .get("candidate")
-        .unwrap_or(&report["request"]["candidate"]);
+        .map(|endpoint| crate::release_policy::request_commit(endpoint, endpoint.get("commit")));
+    let actual = report.get("candidate").or(request).unwrap_or(&Value::Null);
     let used = used_tool(report, opts.operation.as_deref())?;
-    if !actual.is_string()
-        || !used["sha256"].is_string()
-        || used["entry"].as_str().is_none_or(str::is_empty)
-    {
+    if !execution_identity(
+        actual.is_string(),
+        used["sha256"].is_string(),
+        used["entry"].as_str().is_some_and(|s| !s.is_empty()),
+    ) {
         return Err("missing consumer identity or executable receipt".into());
     }
-    let mismatch = if actual != &opts.host_commit
-        || report["request"]
-            .get("candidate")
-            .is_some_and(|x| x != actual)
-    {
-        Some("host revision")
-    } else if digest != expected {
-        Some("received asset digest")
-    } else if used["sha256"] != expected {
-        Some("executed binary digest")
-    } else if opts.operation.is_none() && used["version"] != opts.tag.trim_start_matches('v') {
-        Some("runner version")
-    } else {
-        None
-    };
+    let mismatch = adoption_mismatch(
+        actual == &opts.host_commit,
+        request.is_none_or(|x| x == actual),
+        digest == expected,
+        used["sha256"] == expected,
+        opts.operation.is_none(),
+        used["version"] == opts.tag.trim_start_matches('v'),
+    );
     Ok(
-        json!({"state":if mismatch.is_some(){"mismatch"}else{"adopted"},"reason":mismatch,"expected_sha256":expected,"received_sha256":digest,
+        json!({"state":adoption_state(mismatch),"reason":mismatch,"expected_sha256":expected,"received_sha256":digest,
         "execution":used,"host_commit":actual,"report":opts.report,"asset":opts.asset,"url":asset["browser_download_url"]}),
     )
 }
 
-// verus-boundary 1caf0e4a9212af070131c0b84c96a81bd543a910e622f84bafc547e330aa9274 Reads the original GitHub Release and tag catalog, then checks the supplied condition and native host evidence.
+// verus-boundary 144e8eb5965f1581cb4a403c0e18dbb130cc23f893f8d2f0796b1e47dcbe4dbd Read tag, public assets, criterion and host receipts, require unique_match and serialize the selected adoption path.
 pub fn adoption(catalogs: &mut Catalogs<'_>, opts: &Adoption) -> Result<Value> {
     let (requirement, tail) = opts
         .criterion
@@ -170,7 +169,7 @@ pub fn adoption(catalogs: &mut Catalogs<'_>, opts: &Adoption) -> Result<Value> {
         .flatten()
         .filter(|a| a["name"] == opts.asset)
         .collect();
-    if assets.len() != 1 {
+    if !unique_match(assets.len()) {
         return Ok(
             json!({"state":"unknown","reason":"missing or ambiguous asset","release":release}),
         );
