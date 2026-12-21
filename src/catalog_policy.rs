@@ -3,6 +3,42 @@
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
+/// Only the host plan consumes the pinned endpoints and an optional report.
+#[cfg_attr(verus_keep_ghost, verus_spec(out =>
+    requires fragments.len() == 0 ==> host.requires(()),
+        fragments.len() != 0 ==> explicit.requires((fragments,)),
+    ensures fragments.len() == 0 ==> host.ensures((), out),
+        fragments.len() != 0 ==> explicit.ensures((fragments,), out)
+))]
+pub fn select_plan<T, R, H: FnOnce() -> R, F: FnOnce(&[T]) -> R>(
+    fragments: &[T],
+    host: H,
+    explicit: F,
+) -> R {
+    if fragments.is_empty() {
+        host()
+    } else {
+        explicit(fragments)
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(code =>
+    ensures code == if status matches Some(s) && s@ == "blocked"@ { 1u8 } else { 0u8 }
+))]
+pub fn plan_exit(status: Option<&str>) -> u8 {
+    match status {
+        Some(s) if s == "blocked" => 1,
+        _ => 0,
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(required =>
+    ensures required == (candidates == 0 && hosts > 0)
+))]
+pub fn check_host_bindings(candidates: usize, hosts: usize) -> bool {
+    candidates == 0 && hosts != 0
+}
+
 /// Only an omitted index field may select the default reader.
 #[cfg_attr(verus_keep_ghost, verus_spec(result =>
     ensures

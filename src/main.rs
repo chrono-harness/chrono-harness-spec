@@ -127,7 +127,7 @@ fn show_text(result: &Value) -> String {
     text
 }
 
-// verus-boundary 7e665d2e99702e683fbb403e87d1417e269ce48e422751195e542bd1ba755b2a Dispatches CLI requests against the pinned catalogs and encodes the command status.
+// verus-boundary 8934abe58aeaaccd8a4c67d5a8e84f25b93cc4a97f3dc681a02b09bd07285905 Adapt CLI commands, JSON and catalog queries to select_plan, plan_exit and check_host_bindings. Render other query results and propagate reader errors.
 fn execute(cli: Cli) -> Result<(String, ExitCode), String> {
     if let Command::Plan {
         fragment,
@@ -136,16 +136,12 @@ fn execute(cli: Cli) -> Result<(String, ExitCode), String> {
         report,
     } = &cli.command
     {
-        let plan = if fragment.is_empty() {
-            concepts::host_plan(base.as_deref(), candidate.as_deref(), report.as_deref())?
-        } else {
-            concepts::plan(fragment)?
-        };
-        let status = if plan["status"] == "blocked" {
-            ExitCode::FAILURE
-        } else {
-            ExitCode::SUCCESS
-        };
+        let plan = catalog_policy::select_plan(
+            fragment,
+            || concepts::host_plan(base.as_deref(), candidate.as_deref(), report.as_deref()),
+            concepts::plan,
+        )?;
+        let status = ExitCode::from(catalog_policy::plan_exit(plan["status"].as_str()));
         return Ok((
             serde_json::to_string_pretty(&plan).map_err(|e| e.to_string())?,
             status,
@@ -185,7 +181,7 @@ fn execute(cli: Cli) -> Result<(String, ExitCode), String> {
         Command::Decide(options) => decision::query(&mut catalogs, &options)?,
         Command::Check(_) => {
             let mut summary = graph::query(&mut catalogs, "check", None)?;
-            if candidates.is_empty() && !catalogs.hosts.is_empty() {
+            if catalog_policy::check_host_bindings(candidates.len(), catalogs.hosts.len()) {
                 summary["binding_hosts"] =
                     serde_json::json!(concepts::check_bindings(&mut catalogs)?);
             }
@@ -222,6 +218,32 @@ mod tests {
     use super::*;
     use clap::CommandFactory;
     use serde_json::json;
+
+    #[test]
+    fn plans_select_one_reader_and_preserve_input_order_and_errors() {
+        use catalog_policy::select_plan;
+        let empty: &[u8] = &[];
+        let host = select_plan(empty, || Err::<(), _>("host report"), |_| panic!());
+        assert_eq!(host, Err("host report"));
+        let paths = [9, 2, 9];
+        let actual = select_plan(&paths, || panic!(), |items| items.to_vec());
+        assert_eq!(actual, paths);
+        let bad = select_plan(&paths, || panic!(), |_| Err::<(), _>("fragment"));
+        assert_eq!(bad, Err("fragment"));
+    }
+
+    #[test]
+    fn only_blocked_plans_fail_and_explicit_candidates_skip_host_bindings() {
+        use catalog_policy::{check_host_bindings, plan_exit};
+        assert_eq!(plan_exit(Some("blocked")), 1);
+        for status in [None, Some("ready"), Some("matched"), Some("BLOCKED")] {
+            assert_eq!(plan_exit(status), 0);
+        }
+        assert!(check_host_bindings(0, 2));
+        assert!(!check_host_bindings(0, 0));
+        assert!(!check_host_bindings(1, 2));
+        assert!(!check_host_bindings(1, 0));
+    }
 
     #[test]
     fn supports_repeated_candidate_pairs_and_rejects_a_missing_path() {
