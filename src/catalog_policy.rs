@@ -181,6 +181,23 @@ pub fn affordable(comparable: bool, same_work: bool, remaining: u64, cost: u64) 
     usable_window(comparable, same_work, remaining) && cost > 0 && cost <= remaining
 }
 
+/// Keep the first witness for diagnostics until a cheaper positive observation exists.
+#[cfg_attr(verus_keep_ghost, verus_spec(replace =>
+    ensures replace == match best {
+        None => true,
+        Some(previous) => (candidate matches Some(cost) && cost > 0 &&
+            (previous.is_none() || previous == Some(0u64) || cost < previous.unwrap())),
+    }
+))]
+pub fn prefer_witness(best: Option<Option<u64>>, candidate: Option<u64>) -> bool {
+    match (best, candidate) {
+        (None, _) => true,
+        (_, None | Some(0)) => false,
+        (Some(None), Some(_)) => true,
+        (Some(Some(previous)), Some(cost)) => previous == 0 || cost < previous,
+    }
+}
+
 /// Index zero denotes no admissible action. Every declared outcome must agree.
 #[cfg_attr(verus_keep_ghost, verus_spec(result =>
     ensures result == (covered && choices.len() == expected && choices.len() > 0 && choices@[0] != 0 &&

@@ -209,7 +209,7 @@ fn strings(v: &Value) -> Result<Vec<&str>> {
     Ok(ordered)
 }
 
-// verus-boundary 2562476d8d493eb6161836c3eeab7a70a224ca602d0a14a8968d780cfd396307 Projects the selected rows, measured costs and outcomes into can_stop and affordable and renders the supporting witnesses.
+// verus-boundary fbf38f05e6765ffc1604044f1ad24fcdcf2657932e763e901b00de398c6968e4 Native JSON and ordered maps provide outcomes and raw cost observations to can_stop, prefer_witness and affordable. Enumeration and witness construction remain native.
 fn decide(case: &Value, window: &Value, claims: &Value) -> Result<Value> {
     let goal = name(case, "goal")?;
     let owner = name(case, "owner")?;
@@ -318,10 +318,8 @@ fn decide(case: &Value, window: &Value, claims: &Value) -> Result<Value> {
                 continue;
             }
             let cost = case["cost_ms"][axis.as_str()].as_u64();
-            let witness = json!({"fact":axis,"cost_ms":cost,"from":tuple,"to":other,"choices":[choice,rows[&other]]});
-            if best.as_ref().is_none_or(|(c, _): &(Option<u64>, Value)| {
-                cost.is_some() && (c.is_none() || cost < *c)
-            }) {
+            if crate::catalog_policy::prefer_witness(best.as_ref().map(|(c, _)| *c), cost) {
+                let witness = json!({"fact":axis,"cost_ms":cost,"from":tuple,"to":other,"choices":[choice,rows[&other]]});
                 best = Some((cost, witness));
             }
             break;
@@ -543,6 +541,23 @@ mod tests {
                     assert!(answer.get("action").is_none());
                 }
             }
+        }
+    }
+    #[test]
+    fn zero_cost_cannot_hide_an_obtainable_distinguishing_fact() {
+        let mut table = sample(8);
+        let facts = json!({"verified":{"reusable":true}});
+        let window = json!({"status":"comparable","workload":"pair","remaining_ms":2});
+        for (a, b, selected) in [(0, 2, "b"), (2, 0, "a"), (2, 2, "a")] {
+            table["cost_ms"] = json!({"a":a,"b":b});
+            let answer = decide(&table, &window, &facts).unwrap();
+            assert_eq!(answer["decision"], "acquire", "{answer}");
+            assert_eq!(answer["witness"]["fact"], selected);
+            assert_eq!(answer["witness"]["cost_ms"], 2);
+        }
+        for costs in [json!({"a":0}), json!({"a":0,"b":3}), json!({})] {
+            table["cost_ms"] = costs;
+            assert_eq!(decide(&table, &window, &facts).unwrap()["decision"], "hold");
         }
     }
     #[test]
