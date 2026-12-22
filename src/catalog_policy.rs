@@ -1078,6 +1078,25 @@ pub fn independent_report(
     }
 }
 
+/// Join every reader. Preserve the earliest failure in the registered batch.
+#[cfg_attr(verus_keep_ghost, verus_spec(out =>
+    ensures match prior {
+        Err(e) => out == Err::<Vec<T>, E>(e),
+        Ok(rows) => match next {
+            Err(e) => out == Err::<Vec<T>, E>(e),
+            Ok(row) => out matches Ok(all) && all@ == rows@.push(row),
+        },
+    }
+))]
+pub fn catalog_batch<T, E>(
+    prior: Result<Vec<T>, E>,
+    next: Result<T, E>,
+) -> Result<Vec<T>, E> {
+    let mut rows = prior?;
+    rows.push(next?);
+    Ok(rows)
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(out =>
     requires forall|t: T| attempt == Ok::<(bool, T), E>((false, t)) ==> failure.requires((t,)),
     ensures match attempt {
