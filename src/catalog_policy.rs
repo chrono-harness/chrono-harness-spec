@@ -57,6 +57,57 @@ pub fn check_host_bindings(candidates: usize, hosts: usize) -> bool {
     candidates == 0 && hosts != 0
 }
 
+/// Inspect the completed command even when its stdin write failed.
+#[cfg_attr(verus_keep_ghost, verus_spec(out =>
+    requires forall|t: T| wait == Ok::<(bool, T), E>((false, t)) ==> failure.requires((t,)),
+    ensures match wait {
+        Err(e) => out == Err::<T, E>(e),
+        Ok((false, t)) => out matches Err(e) && failure.ensures((t,), e),
+        Ok((true, t)) => match write {
+            Ok(()) => out == Ok::<T, E>(t),
+            Err(e) => out == Err::<T, E>(e),
+        },
+    }
+))]
+pub fn host_response<T, E>(
+    write: Result<(), E>,
+    wait: Result<(bool, T), E>,
+    failure: impl FnOnce(T) -> E,
+) -> Result<T, E> {
+    let output = fixed_read(wait, failure)?;
+    write?;
+    Ok(output)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(out =>
+    ensures out == if separate { provider } else { default }
+))]
+pub fn provider_reader<'a>(separate: bool, provider: &'a str, default: &'a str) -> &'a str {
+    if separate { provider } else { default }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(out =>
+    requires forall|r: &T| base.is_none() && candidate.is_none() && report == Some(r)
+        ==> read.requires((r,)),
+    ensures match (base, candidate, report) {
+        (Some(a), Some(b), None) => out == Ok::<(&str, &str), String>((a, b)),
+        (None, None, Some(r)) => read.ensures((r,), out),
+        _ => out matches Err(e) && e@ == "expected a report or both commits"@,
+    }
+))]
+pub fn plan_endpoints<'a, T>(
+    base: Option<&'a str>,
+    candidate: Option<&'a str>,
+    report: Option<&'a T>,
+    read: impl FnOnce(&'a T) -> Result<(&'a str, &'a str), String>,
+) -> Result<(&'a str, &'a str), String> {
+    match (base, candidate, report) {
+        (Some(a), Some(b), None) => Ok((a, b)),
+        (None, None, Some(r)) => read(r),
+        _ => Err("expected a report or both commits".to_string()),
+    }
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(ok =>
     ensures ok == (mode matches Some(m) && (m@ == "100644"@ || m@ == "100755"@))
 ))]
@@ -1636,16 +1687,29 @@ pub fn new_definition(method_ok: bool, already_defined: bool) -> bool {
 /// Each pop consumes one of at most n queue positions. Every adjacency
 /// scan consumes one of the entries of that finite row.
 #[cfg_attr(verus_keep_ghost,verus_spec(result =>
-    ensures result.is_some() ==> result.unwrap().0.len()==adj.len() && result.unwrap().1.len()==adj.len()
+    ensures
+        result matches Ok((depth, parent)) ==> {
+            &&& depth.len() == adj.len() && parent.len() == adj.len()
+            &&& root < depth.len() && depth@[root as int] == 0
+            &&& forall|i: int| 0 <= i < depth.len() && i != root && #[trigger] depth@[i] < depth.len() ==>
+                parent@[i] < arcs.len() && arcs@[parent@[i] as int].1 == i
+                && arcs@[parent@[i] as int].0 < depth.len()
+                && depth@[arcs@[parent@[i] as int].0 as int] < depth@[i]
+            &&& forall|i: int| 0 <= i < arcs.len() ==>
+                (#[trigger] arcs@[i]).0 < depth.len() && arcs@[i].1 < depth.len()
+                && (depth@[arcs@[i].0 as int] < depth.len() ==> depth@[arcs@[i].1 as int] < depth.len())
+        },
+        result matches Err(e) ==> e@ == "invalid adjacency index"@
+            || e@ == "incomplete traversal or invalid predecessor"@
 ))]
 pub fn reach(
     root: usize,
     adj: &[Vec<usize>],
     arcs: &[(usize, usize)],
-) -> Option<(Vec<usize>, Vec<usize>)> {
+) -> Result<(Vec<usize>, Vec<usize>), &'static str> {
     let n = adj.len();
     if root >= n {
-        return None;
+        return Err("invalid adjacency index");
     }
     let mut depth = Vec::new();
     let mut parent = Vec::new();
@@ -1668,7 +1732,7 @@ pub fn reach(
     while head < queue.len() {
         let at = queue[head];
         if at >= n || depth[at] >= n {
-            return None;
+            return Err("invalid adjacency index");
         }
         let d = depth[at] + 1;
         let row = &adj[at];
@@ -1680,15 +1744,15 @@ pub fn reach(
         while k < row.len() {
             let e = row[k];
             if e >= arcs.len() {
-                return None;
+                return Err("invalid adjacency index");
             }
             let (from, to) = arcs[e];
             if from != at || to >= n {
-                return None;
+                return Err("invalid adjacency index");
             }
             if depth[to] == n {
                 if queue.len() >= n || d >= n {
-                    return None;
+                    return Err("invalid adjacency index");
                 }
                 depth[to] = d;
                 parent[to] = e;
@@ -1698,7 +1762,10 @@ pub fn reach(
         }
         head += 1;
     }
-    Some((depth, parent))
+    if !parents_valid(root, arcs, &depth, &parent) || !closed_set(arcs, &depth) {
+        return Err("incomplete traversal or invalid predecessor");
+    }
+    Ok((depth, parent))
 }
 
 /// Distances below n are reachable. Each non-root has a real incoming
@@ -1975,6 +2042,26 @@ pub fn valid_order(edges: &[(usize, usize)], positions: &[usize], limit: usize) 
         i += 1;
     }
     true
+}
+
+/// The prefix alone cannot show that every remaining operation has a reason.
+#[cfg_attr(verus_keep_ghost, verus_spec(out =>
+    ensures
+        (out == Some("ready")) == (ordered == total && blocked == 0 && cycles == 0),
+        (out == Some("blocked")) == (ordered + blocked == total && 0 < cycles <= blocked),
+        out.is_some() ==> out == Some("ready") || out == Some("blocked")
+))]
+pub fn plan_state(total: usize, ordered: usize, blocked: usize, cycles: usize) -> Option<&'static str> {
+    if ordered > total || blocked != total - ordered || cycles > blocked {
+        return None;
+    }
+    if blocked == 0 {
+        Some("ready")
+    } else if cycles > 0 {
+        Some("blocked")
+    } else {
+        None
+    }
 }
 
 /// A cycle witness is a nonempty closed walk through actual edge indices.

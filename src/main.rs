@@ -127,7 +127,7 @@ fn show_text(result: &Value) -> String {
     text
 }
 
-// verus-boundary 1b656f78a882f98f87d64f9274388b904bf347722eea5b125c7ecf707de23789 Passes parsed CLI arguments and local host adapters to queries and serializes policy outputs.
+// verus-boundary d5bd92c5822945dfa36ad6a9eb47251eec9c195bdf82b31d1aae4c8f4f42b00f Passes parsed CLI arguments and local host adapters to queries and serializes policy outputs.
 fn execute(cli: Cli) -> Result<(String, u8), String> {
     if let Command::Plan {
         fragment,
@@ -138,7 +138,10 @@ fn execute(cli: Cli) -> Result<(String, u8), String> {
     {
         let plan = catalog_policy::select_plan(
             fragment,
-            || concepts::host_plan(base.as_deref(), candidate.as_deref(), report.as_deref()),
+            || concepts::host_plan(
+                &concepts::Local(std::path::Path::new(".")),
+                base.as_deref(), candidate.as_deref(), report.as_deref(),
+            ),
             concepts::plan,
         )?;
         let status = catalog_policy::plan_exit(plan["status"].as_str());
