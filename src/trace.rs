@@ -555,7 +555,7 @@ mod tests {
         };
         let unit = json!({
             "candidate":candidate,"base":base,"execution_scope":{"kind":"unit","unit":"x"},
-            "runner":{"sha256":"r"},"judge":{"sha256":"j"},
+            "runner":{"sha256":"r"},"judge_sha256":"j",
             "effective_inputs":{"identity":"snapshot","completeness_proven":true},
             "tests":{"executed":[{"operation":"verify","status":"failed",
                 "receipt":{"operation":"verify","process":{"exit_code":7}}}]}
