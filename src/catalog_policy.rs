@@ -1245,6 +1245,58 @@ pub fn id_step(state: u8, byte: u8) -> u8 {
     }
 }
 
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn id_prefix(bytes: Seq<u8>, n: nat) -> u8
+        decreases n
+    {
+        if n == 0 { 0 }
+        else {
+            let prior = id_prefix(bytes, (n - 1) as nat);
+            let b = bytes[n - 1];
+            let alnum = 97 <= b <= 122 || 48 <= b <= 57;
+            if (prior == 0 || prior == 1) && alnum || prior == 1 && b == 45 { 1 }
+            else if prior == 1 && b == 47 { 2 }
+            else if (prior == 2 || prior == 3) && alnum
+                || prior == 3 && (b == 45 || b == 46 || b == 95) { 3 }
+            else { 4 }
+        }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(valid =>
+    ensures valid == (id_prefix(bytes@, bytes.len() as nat) == if qualified { 3u8 } else { 1u8 })
+))]
+pub fn valid_id(bytes: &[u8], qualified: bool) -> bool {
+    let mut state = 0;
+    let mut i = 0;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant i <= bytes.len(), state == id_prefix(bytes@, i as nat),
+        decreases bytes.len() - i
+    ))]
+    while i < bytes.len() {
+        state = id_step(state, bytes[i]);
+        i += 1;
+    }
+    state == if qualified { 3 } else { 1 }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(out =>
+    requires present ==> duplicate.requires(()), !present ==> decode.requires(()),
+    ensures if present { out matches Err(e) && duplicate.ensures((), e) }
+        else { decode.ensures((), out) }
+))]
+pub fn json_field<T, E>(
+    present: bool,
+    duplicate: impl FnOnce() -> E,
+    decode: impl FnOnce() -> Result<T, E>,
+) -> Result<T, E> {
+    if present {
+        return Err(duplicate());
+    }
+    decode()
+}
+
 /// A Git object is selected only by a complete lowercase SHA-1 in this protocol.
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (bytes.len() == 40
     && forall|i:int| 0 <= i < bytes.len() ==> (48 <= #[trigger] bytes@[i] <= 57 || 97 <= bytes@[i] <= 102))
