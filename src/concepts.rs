@@ -61,7 +61,7 @@ fn provider_trace(host: &dyn Host, language: &str, separate_reader: bool) -> Res
     unique_json(&trace)
 }
 
-// verus-boundary 3ea0c27ca3852d7d40180a9e0a0a751474323c56b29c474ee27bb7904b43a60b Read pinned tree entries and apply regular_blob and needs_rule_trace before fetching and hashing the provider documents.
+// verus-boundary eb8d1b29b97041ee265099ef88b5c572c48db1197eeee5a9e45992167ccbdd2b Opens an indexed checkout or fetches its pin in a temporary directory, passing the registered locale and reader to provider_trace.
 fn provider_graph(
     checkout: Option<&Path>,
     language: &str,
@@ -78,21 +78,24 @@ fn provider_graph(
         fetch_snapshot(&Local(scratch.path()), repo, commit)?;
         scratch.path()
     });
-    let mut tree = BTreeMap::new();
+    provider_documents(host, repo, commit, catalog, |path| {
+        provider_trace(&Local(path), language, separate_reader)
+    })
+}
+
+// verus-boundary 583215c7304c98edc1324907e712c889199fe6e940d552a480ebd1d75b7f2977 Read provider files from pinned_tree under regular_blob and needs_rule_trace, then stage and hash the trace inputs.
+fn provider_documents(
+    host: &dyn Host,
+    repo: &str,
+    commit: &str,
+    catalog: &Value,
+    read_trace: impl FnOnce(&Path) -> Result<Value>,
+) -> Result<Value> {
     let files = host.call("git", &["ls-tree", "-rz", commit], None)?;
-    for item in std::str::from_utf8(&files)
-        .map_err(|e| e.to_string())?
-        .split_terminator('\0')
-    {
-        let (info, path) = item.split_once('\t').ok_or("malformed tree")?;
-        tree.insert(
-            path.to_owned(),
-            info.split_once(' ').ok_or("malformed mode")?.0.to_owned(),
-        );
-    }
+    let tree = pinned_tree(&files, "malformed tree", "malformed mode")?;
     let fetch = |path: &str| host.call("git", &["show", &format!("{commit}:{path}")], None);
     let mut docs = json!({});
-    for (name, mode) in &tree {
+    for (&name, &mode) in &tree {
         if name == BINDINGS
             || name == FILEMAP
             || name
@@ -119,7 +122,7 @@ fn provider_graph(
         let mut digests = BTreeMap::new();
         for path in [".chrono-harness/rules.json", "CLAUDE.md", "AGENTS.md"] {
             let dest = scratch.path().join(path);
-            match tree.get(path).map(String::as_str) {
+            match tree.get(path).copied() {
                 mode if regular_blob(mode) => {
                     let data = fetch(path)?;
                     let digest: String = Sha256::digest(&data)
@@ -136,7 +139,7 @@ fn provider_graph(
                 _ => return Err(format!("missing or unsupported {path}")),
             }
         }
-        let observed = provider_trace(&Local(scratch.path()), language, separate_reader)?;
+        let observed = read_trace(scratch.path())?;
         for (i, part) in ["selection", "guide"].into_iter().enumerate() {
             let path = field(&observed[part], "path")?;
             matched[i] = digests
@@ -195,20 +198,35 @@ impl Host for Local<'_> {
     }
 }
 
-// verus-boundary 3d2212a5ae9c5ad1c95549a188af96af5161362bae91740bfaca486eec9f1320 Apply regular_blob and needs_rule_trace to Git tree modes and binding observations before collecting the host trace.
-fn host_graph(host: &dyn Host, repo: &str, commit: &str, catalog: &Value) -> Result<Value> {
-    let files = host.call("git", &["ls-tree", "-rz", commit], None)?;
+// verus-boundary 4c360c3cbf9ff9fbdf0dab5751786823016b33bfad16a9c75e28e8730e830e51 Decode UTF-8, split NUL-delimited Git records and project each BTreeMap slot to tree_mode before inserting the borrowed path and mode.
+fn pinned_tree<'a>(
+    files: &'a [u8],
+    malformed: &str,
+    missing_mode: &str,
+) -> Result<BTreeMap<&'a str, &'a str>> {
+    use crate::catalog_policy::{tree_mode, TreeError};
+    use std::collections::btree_map::Entry;
     let mut tree = BTreeMap::new();
-    for entry in std::str::from_utf8(&files)
+    for entry in std::str::from_utf8(files)
         .map_err(|e| e.to_string())?
         .split_terminator('\0')
     {
-        let (header, path) = entry.split_once('\t').ok_or("malformed Git tree")?;
-        let mode = header.split_once(' ').ok_or("missing Git mode")?.0;
-        if tree.insert(path, mode).is_some() {
-            return Err(format!("duplicate tree entry {path}"));
-        }
+        let (header, path) = entry.split_once('\t').ok_or(malformed)?;
+        let slot = tree.entry(path);
+        let parsed = header.split_once(' ').map(|(mode, _)| mode);
+        let mode = tree_mode(parsed, matches!(slot, Entry::Occupied(_))).map_err(|e| match e {
+            TreeError::MissingMode => missing_mode.to_owned(),
+            TreeError::DuplicatePath => format!("duplicate tree entry {path}"),
+        })?;
+        slot.or_insert(mode);
     }
+    Ok(tree)
+}
+
+// verus-boundary e11b82cb935f4efbf28cb258b693d9705b58979e4dfcf606c12eafd0cc4fc513 Read local files from pinned_tree under regular_blob and needs_rule_trace and supply observed catalog and digest matches to assemble.
+fn host_graph(host: &dyn Host, repo: &str, commit: &str, catalog: &Value) -> Result<Value> {
+    let files = host.call("git", &["ls-tree", "-rz", commit], None)?;
+    let tree = pinned_tree(&files, "malformed Git tree", "missing Git mode")?;
     let read = |path: &str| {
         if !regular_blob(tree.get(path).copied()) {
             return Err(format!("{repo}@{commit}: missing regular {path}"));
@@ -288,7 +306,7 @@ fn assemble(
     Ok(result)
 }
 
-// verus-boundary a93742868c87c6bfc88566252d943c44abb950cb468776e907da83a2bdf7a796 Resolve registered JSON pointers and project selected rules into nodes and edges under attach_rules and rule_binding.
+// verus-boundary 83da1d18a0e89dbeed05d5fa66aa4a970a46769bf5adf5b1e4eda5ae42eb0c11 Resolve JSON pointers and read identity fields for registered_source. Project selected rules into nodes and edges under attach_rules and rule_binding.
 fn attach_host_facts(result: &mut Value, request: &Value) -> Result<()> {
     let nodes = result["nodes"]
         .as_array_mut()
@@ -307,7 +325,12 @@ fn attach_host_facts(result: &mut Value, request: &Value) -> Result<()> {
         let row = request["documents"][path]
             .pointer(pointer)
             .ok_or_else(|| format!("unknown registration {source}"))?;
-        if row["path"] != node["key"] || row["owner"] != node["instance"] {
+        if !crate::catalog_policy::registered_source(
+            field(row, "path")?,
+            field(row, "owner")?,
+            field(node, "key")?,
+            field(node, "instance")?,
+        ) {
             return Err(format!("registration mismatch at {source}"));
         }
         node["registration"] = row.clone();
@@ -1823,6 +1846,100 @@ mod tests {
     }
 
     #[test]
+    fn pinned_tree_keeps_paths_and_rejects_the_first_invalid_entry() {
+        let parse = |bytes: &'static [u8]| pinned_tree(bytes, "header", "mode");
+        let entries = parse(b"100644 blob a\tlong name\x00100755 blob b\tb\tc\0").unwrap();
+        assert_eq!(entries, BTreeMap::from([("long name", "100644"), ("b\tc", "100755")]));
+        assert!(parse(b"").unwrap().is_empty());
+        assert!(parse(b"100644 blob a\t\xc3").is_err());
+        assert_eq!(parse(b"no tab\0").unwrap_err(), "header");
+        assert_eq!(parse(b"100644 blob a\tx\0bad\tx\0").unwrap_err(), "mode");
+        assert_eq!(
+            parse(b"100644 blob a\tx\x00100644 blob a\tx\0no tab\0").unwrap_err(),
+            "duplicate tree entry x"
+        );
+    }
+
+    #[test]
+    fn provider_checks_the_pinned_documents_before_reading_a_trace() {
+        struct Provider(&'static str);
+        impl Host for Provider {
+            fn call(&self, tool: &str, args: &[&str], input: Option<&Value>) -> Result<Vec<u8>> {
+                if tool == "git" {
+                    assert!(input.is_none());
+                    if args == ["ls-tree", "-rz", REV] {
+                        match self.0 {
+                            "malformed" => return Ok(b"bad\0".to_vec()),
+                            "mode" => return Ok(b"bad\tx\0".to_vec()),
+                            "linked" => return Ok(format!("120000 blob {REV}\t{FILEMAP}\0").into_bytes()),
+                            _ => (),
+                        }
+                        let mut entries = Fixture("ok").call(tool, args, input)?;
+                        let extra = match self.0 {
+                            "manifest" => "100644 blob x\t.chrono-harness/instructions/manifest.json\0",
+                            "read" => "",
+                            _ => "120000 blob x\tAGENTS.md\0",
+                        };
+                        entries.extend_from_slice(extra.as_bytes());
+                        return Ok(entries);
+                    }
+                    if args == ["show", &format!("{REV}:AGENTS.md")] {
+                        return Ok(if self.0 == "link" { b"CLAUDE.md".to_vec() } else { b"other".to_vec() });
+                    }
+                    if self.0 == "read" && args == ["show", &format!("{REV}:{BINDINGS}")] {
+                        return Err("blob unavailable".into());
+                    }
+                }
+                Fixture("ok").call(tool, args, input)
+            }
+        }
+        let doc = json!({"repository":MAIN, "requirements":[]});
+        let run = |case| provider_documents(&Provider(case), MAIN, REV, &doc, |root| {
+            assert_eq!(case, "link");
+            assert_eq!(std::fs::read_link(root.join("AGENTS.md")).unwrap(), Path::new("CLAUDE.md"));
+            Fixture("ok").call("chrono-instructions",
+                &["rules", "--host-root", ".", "--trace", "--embedded"], None)
+                .and_then(|bytes| unique_json(&bytes))
+        });
+        assert_eq!(run("link").unwrap()["edges"][0]["relation"], "adopts");
+        assert_eq!(run("linked").unwrap_err(), format!("expected regular {FILEMAP}"));
+        assert_eq!(run("malformed").unwrap_err(), "malformed tree");
+        assert_eq!(run("mode").unwrap_err(), "malformed mode");
+        assert_eq!(run("manifest").unwrap_err(), "manifest requires generated instruction evidence");
+        assert_eq!(run("bad-link").unwrap_err(), "missing or unsupported AGENTS.md");
+        assert_eq!(run("read").unwrap_err(), "blob unavailable");
+    }
+
+    #[test]
+    fn provider_rejects_a_second_mode_for_the_same_pinned_path() {
+        struct Duplicate;
+        impl Host for Duplicate {
+            fn call(&self, tool: &str, args: &[&str], input: Option<&Value>) -> Result<Vec<u8>> {
+                let actual = Fixture("ok").call(tool, args, input)?;
+                if tool == "git" && args == ["ls-tree", "-rz", REV] {
+                    let mut prefix = format!("120000 blob {REV}\t{BINDINGS}\0").into_bytes();
+                    prefix.extend(actual);
+                    Ok(prefix)
+                } else {
+                    Ok(actual)
+                }
+            }
+        }
+        let doc = json!({"repository":MAIN,"requirements":[]});
+        let run = |host: &dyn Host| provider_documents(host, MAIN, REV, &doc, |root| {
+            assert_eq!(std::fs::read(root.join("CLAUDE.md")).unwrap(), b"{}");
+            assert_eq!(std::fs::read(root.join(".chrono-harness/rules.json")).unwrap(), b"{}");
+            Fixture("ok").call("chrono-instructions",
+                &["rules","--host-root",".","--trace","--embedded"], None)
+                .and_then(|bytes| unique_json(&bytes))
+        });
+        let expected = format!("duplicate tree entry {BINDINGS}");
+        assert_eq!(host_graph(&Duplicate, MAIN, REV, &doc).unwrap_err(), expected);
+        assert_eq!(run(&Fixture("ok")).unwrap()["repository"], MAIN);
+        assert_eq!(run(&Duplicate).unwrap_err(), expected);
+    }
+
+    #[test]
     fn host_reads_regular_blobs_and_only_requires_bindings_without_rules() {
         let run = |mode| host_graph(&Fixture(mode), MAIN, REV, &json!({"requirements":[]}));
         assert_eq!(
@@ -1837,6 +1954,24 @@ mod tests {
         assert!(run("executable").is_ok());
         assert!(!regular_blob(None));
         assert!(!regular_blob(Some("160000")));
+    }
+
+    #[test]
+    fn registered_source_binds_both_identity_fields_at_the_resolved_pointer() {
+        let request = json!({"documents":{(FILEMAP):{"files":[{"path":"src/x.rs","owner":"demo"}]}}});
+        let source = format!("{FILEMAP}#/files/0");
+        let run = |key: &str, owner: &str, origin: &str| {
+            let mut result = json!({"nodes":[{"kind":"source","instance":owner,"key":key,"source":origin}]});
+            attach_host_facts(&mut result, &request).map(|()| result["nodes"][0]["registration"].clone())
+        };
+        assert_eq!(run("src/x.rs", "demo", &source).unwrap(), request["documents"][FILEMAP]["files"][0]);
+        for (key, owner) in [("src/y.rs", "demo"), ("src/x.rs", "other")] {
+            assert_eq!(run(key, owner, &source).unwrap_err(), format!("registration mismatch at {source}"));
+        }
+        assert_eq!(run("src/x.rs", "", &source).unwrap_err(), "expected nonempty instance");
+        assert_eq!(run("src/x.rs", "demo", FILEMAP).unwrap_err(), "missing FILEMAP pointer");
+        let missing = format!("{FILEMAP}#/files/1");
+        assert_eq!(run("src/x.rs", "demo", &missing).unwrap_err(), format!("unknown registration {missing}"));
     }
 
     #[test]
