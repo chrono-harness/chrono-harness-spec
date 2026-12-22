@@ -33,9 +33,9 @@ pub fn valid_tag(value: &str) -> bool {
 pub fn valid_oid(value: &str) -> bool {
     policy::oid_bytes(value.as_bytes())
 }
-// verus-boundary 71b6f95f7859e3dacbf88f16b5099f1f9e4c690f349809988c2620312de97508 Feeds the UTF-8 identifier through id_step; string splitting and repository name formatting bind its product prefix.
+// verus-boundary d27605a654fccf91692316f1a32d988b3fdce75b2b6f9e228a235572384ceebe Supplies UTF-8 bytes to valid_id and formats the repository from the product prefix.
 pub fn owner(id: &str) -> Result<String> {
-    if id.bytes().fold(0, policy::id_step) != 3 {
+    if !policy::valid_id(id.as_bytes(), true) {
         return Err(format!("invalid SPEC ID {id:?}"));
     }
     Ok(format!("{PREFIX}{}", id.split_once('/').unwrap().0))
@@ -89,14 +89,16 @@ impl<'de> Visitor<'de> for JsonVisitor {
         }
         Ok(Value::Array(result))
     }
-    // verus-boundary 393cf2ee7d1d61a78523aa651a0815e501e9aa8ae4823b3d38a8ec9bff99b190 Reads each original key through Serde and refuses to overwrite an existing JSON map entry.
+    // verus-boundary ec8feac1282df325299c92f2676a8030c1b887c038eacd1493e38ea2df30738d Supplies map membership and the Serde value reader to json_field before inserting each entry.
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> std::result::Result<Value, A::Error> {
         let mut result = Map::new();
         while let Some(key) = map.next_key::<String>()? {
-            if result.contains_key(&key) {
-                return Err(de::Error::custom(format!("duplicate JSON key {key:?}")));
-            }
-            result.insert(key, map.next_value::<Unique>()?.0);
+            let value = policy::json_field(
+                result.contains_key(&key),
+                || de::Error::custom(format!("duplicate JSON key {key:?}")),
+                || map.next_value::<Unique>(),
+            )?;
+            result.insert(key, value.0);
         }
         Ok(Value::Object(result))
     }
@@ -401,7 +403,7 @@ pub struct Catalogs<'a> {
     reader: &'a dyn FixedCatalogReader,
 }
 impl<'a> Catalogs<'a> {
-    // verus-boundary 767f47e2a46c4561605876e2973f537ab5c9c4c5e5779579ebfe55328625b3c6 Decodes index entries, passing pins, host locales and overrides to accepts_pin, host_locale and new_definition.
+    // verus-boundary d799bbc4925739fdf63a01c45aa4f7b8d05de3be4f02dd29ec5e2480a5e27a12 Decodes index entries, passing names, pins, host locales and overrides to valid_id, accepts_pin, host_locale and new_definition.
     pub fn open(
         folder: &Path,
         checkouts: Option<&Path>,
@@ -426,7 +428,7 @@ impl<'a> Catalogs<'a> {
         let mut pins = BTreeMap::new();
         for (repo, value) in repos {
             let name = repo.strip_prefix(PREFIX).unwrap_or("");
-            let valid_name = name.bytes().fold(0, policy::id_step) == 1;
+            let valid_name = policy::valid_id(name.as_bytes(), false);
             let sha = value.as_str().unwrap_or("");
             if !policy::accepts_pin(valid_name, repo == MAIN, valid_oid(sha)) {
                 return Err(format!(
@@ -566,6 +568,49 @@ impl<'a> Catalogs<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn catalog_identity_separates_product_names_ids_pins_and_tags() {
+        for id in ["a/0", "tool-2/feature_2.1", "0/a-b"] {
+            assert_eq!(owner(id).unwrap(), format!("{PREFIX}{}", id.split('/').next().unwrap()));
+            assert!(!policy::valid_id(id.as_bytes(), false));
+        }
+        for bad in ["", "/", "tool", "-tool/a", "tool/", "tool/_a", "a/b/c", "a/b!", "a/B", "a/\u{e9}"] {
+            assert!(owner(bad).is_err(), "{bad}");
+        }
+        assert!(valid_oid(&"0123456789abcdefabcd".repeat(2)));
+        for bad in ["a".repeat(39), "a".repeat(41), "F".repeat(40), format!("{}g", "a".repeat(39))] {
+            assert!(!valid_oid(&bad));
+        }
+        for good in ["v0.0.0", "v1.2.3-rc.1+build.02", "v3.0.0+01"] {
+            assert!(valid_tag(good));
+        }
+        for bad in ["1.2.3", "v1.0", "v01.0.0", "v1.0.0-01", "v1.0.0+"] {
+            assert!(!valid_tag(bad));
+        }
+    }
+
+    #[test]
+    fn catalog_json_rejects_the_second_key_before_reading_its_value() {
+        let input = br#"[true,-9223372036854775808,18446744073709551615,1.25,"x",null,{"x":[]},{"x":0}]"#;
+        assert_eq!(
+            unique_json(input).unwrap(),
+            serde_json::json!([true, i64::MIN, u64::MAX, 1.25, "x", null, {"x":[]}, {"x":0}])
+        );
+        for invalid in [r#"{"a":1,"a":2}"#, r#"[{"a":1,"\u0061":!}]"#] {
+            let error = unique_json(invalid.as_bytes()).unwrap_err();
+            assert!(error.starts_with("duplicate JSON key \"a\""), "{error}");
+        }
+        for invalid in [r#"{"a":!}"#, "[1,", "1e900", "null false"] {
+            let err = unique_json(invalid.as_bytes()).unwrap_err();
+            assert!(!err.contains("duplicate JSON key"));
+        }
+        let error = JsonVisitor.visit_f64::<serde_json::Error>(f64::NAN).unwrap_err();
+        assert_eq!(error.to_string(), "invalid number");
+        let expected: &dyn de::Expected = &JsonVisitor;
+        assert_eq!(expected.to_string(), "a JSON value with distinct object keys");
+    }
+
     #[test]
     fn fixed_reads_bind_the_selected_host_path_or_https_url_to_the_commit() {
         let repo = "chrono-harness/chrono-harness-pr";
