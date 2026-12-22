@@ -238,7 +238,7 @@ pub fn missing_catalog<T, E>(
         None => forall|i: int| 0 <= i < rows.len() ==> matches.ensures((&rows@[i],), false),
     }
 ))]
-pub fn requirement_row<T>(rows: &[T], matches: impl Fn(&T) -> bool) -> Option<&T> {
+pub fn first_matching<T>(rows: &[T], matches: impl Fn(&T) -> bool) -> Option<&T> {
     let mut i = 0;
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant i <= rows.len(),
@@ -294,6 +294,48 @@ pub fn admits_host(
     same_guide: bool,
 ) -> bool {
     same_owner && same_revision && same_catalog && same_selection && same_guide
+}
+
+/// Rules require a receiver grant. Never retry a rejected rule as a caller table.
+#[cfg_attr(verus_keep_ghost, verus_spec(out =>
+    requires rules ==> joint.requires(()), !rules ==> table.requires(()),
+    ensures if rules { joint.ensures((), out) } else { table.ensures((), out) }
+))]
+pub fn select_case<T>(rules: bool, joint: impl FnOnce() -> T, table: impl FnOnce() -> T) -> T {
+    if rules { joint() } else { table() }
+}
+
+pub enum EntryError<'a> {
+    Empty,
+    Duplicate(&'a str),
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(out =>
+    requires match raw {
+        Some((value, trimmed)) => trimmed@.len() > 0 ==> insert.requires((value,)),
+        None => true,
+    },
+    ensures match raw {
+        None => out == Err(EntryError::Empty),
+        Some((value, trimmed)) => if trimmed@.len() == 0 { out == Err(EntryError::Empty) }
+            else {
+                (insert.ensures((value,), true) && out == Ok(value)) ||
+                (insert.ensures((value,), false) && out == Err(EntryError::Duplicate(value)))
+            },
+    }
+))]
+pub fn decision_entry<'a>(
+    raw: Option<(&'a str, &str)>,
+    insert: impl FnOnce(&'a str) -> bool,
+) -> Result<&'a str, EntryError<'a>> {
+    let Some((value, trimmed)) = raw else { return Err(EntryError::Empty) };
+    if trimmed.is_empty() {
+        return Err(EntryError::Empty);
+    }
+    if !insert(value) {
+        return Err(EntryError::Duplicate(value));
+    }
+    Ok(value)
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(result =>
@@ -1004,6 +1046,21 @@ pub fn original_verdict(
         Origin::Adoption => (state == "mismatch", state == "adopted"),
     };
     (negative, negative || positive)
+}
+
+/// A retained row cannot speak for a live reader. Unknown sources go through
+/// the receiver's ordinary source and scope checks.
+#[cfg_attr(verus_keep_ghost, verus_spec(out =>
+    ensures out == match source {
+        None => true,
+        Some(name) => name@ != "trace"@ && name@ != "adoption"@,
+    }
+))]
+pub fn retained_source(source: Option<&str>) -> bool {
+    match source {
+        None => true,
+        Some(name) => origin(name).is_none(),
+    }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(result =>
