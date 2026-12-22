@@ -1,9 +1,10 @@
-use crate::catalog::{Catalogs, FixedCatalogReader, GitCatalogReader, PREFIX, valid_tag};
+use crate::catalog::{Catalogs, FixedCatalogReader, PREFIX, valid_tag};
+use crate::catalog_policy::first_matching;
 use crate::release_policy::{
-    adoption_mismatch, adoption_state, bound_execution, execution_identity, historical_coverage,
-    historical_source, inherited_declaration, preview_positions, publication_case,
-    published_identity, record_declaration, release_source, tag_destination, unique_match,
-    version_destination,
+    Lookup, adoption_mismatch, adoption_path, adoption_state, bound_execution, execution_identity,
+    historical_coverage, historical_source, inherited_declaration, lookup, preview_positions,
+    publication_case, published_identity, record_declaration, release_source, tag_destination,
+    unique_match, version_destination,
 };
 use percent_encoding::percent_decode_str;
 use serde_json::{Value, json};
@@ -12,7 +13,8 @@ use std::sync::Arc;
 mod github;
 #[cfg(test)]
 mod tests;
-use github::{CommandGithub, Github};
+pub(crate) use github::GITHUB;
+use github::Github;
 type Result<T> = std::result::Result<T, String>;
 
 #[derive(clap::Args, serde::Deserialize)]
@@ -119,8 +121,8 @@ fn join_asset(opts: &Adoption, asset: &Value, bytes: &[u8], report: &Value) -> R
     )
 }
 
-// verus-boundary 144e8eb5965f1581cb4a403c0e18dbb130cc23f893f8d2f0796b1e47dcbe4dbd Read tag, public assets, criterion and host receipts, require unique_match and serialize the selected adoption path.
-pub fn adoption(catalogs: &mut Catalogs<'_>, opts: &Adoption) -> Result<Value> {
+// verus-boundary b786e5831e09ee925f660e19389e78a22cb0ea47fd6d53c8cda33cf8b9582e98 Reads tag, assets and host reports. Uses first_matching on unique requirement IDs and criteria, unique_match on assets, and adoption_path on the bound chain.
+pub fn adoption(catalogs: &mut Catalogs<'_>, opts: &Adoption, gh: &dyn Github) -> Result<Value> {
     let (requirement, tail) = opts
         .criterion
         .split_once('@')
@@ -131,7 +133,6 @@ pub fn adoption(catalogs: &mut Catalogs<'_>, opts: &Adoption) -> Result<Value> {
     }
     let tag = &opts.tag;
     let encoded = tag.replace('+', "%2B");
-    let gh = &CommandGithub;
     let Some(metadata) = github::api(gh, &format!("repos/{repo}/releases/tags/{encoded}"), true)?
     else {
         return Ok(json!({"state":"unknown","reason":"release missing"}));
@@ -140,7 +141,7 @@ pub fn adoption(catalogs: &mut Catalogs<'_>, opts: &Adoption) -> Result<Value> {
         return Ok(json!({"state":"unknown","reason":"unpublished"}));
     }
     let commit = github::tag_commit(gh, &repo, tag, &encoded)?;
-    let snapshot = github::catalog_at(gh, &GitCatalogReader, &repo, &commit)?;
+    let snapshot = github::catalog_at(gh, catalogs.reader, &repo, &commit)?;
     let release = evaluate(
         &repo,
         catalogs.load(&repo)?,
@@ -152,13 +153,12 @@ pub fn adoption(catalogs: &mut Catalogs<'_>, opts: &Adoption) -> Result<Value> {
     let Snapshot::Catalog(doc) = snapshot else {
         return Ok(json!({"state":"unknown","reason":"tag catalog unavailable","release":release}));
     };
-    let found = doc["requirements"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|r| r["id"] == requirement)
-        .flat_map(|r| r["acceptance"].as_array().into_iter().flatten())
-        .find(|a| tail == format!("{commit}:criterion:{}", crate::concepts::label(a)));
+    let rows = doc["requirements"].as_array().expect("validated catalog");
+    let found = first_matching(rows, |r| r["id"] == requirement)
+        .and_then(|r| r["acceptance"].as_array())
+        .and_then(|criteria| first_matching(criteria, |a| {
+            tail == format!("{commit}:criterion:{}", crate::concepts::label(a))
+        }));
     let Some(condition) = found else {
         return Ok(
             json!({"state":"mismatch","reason":"condition or tag commit","release":release}),
@@ -194,7 +194,7 @@ pub fn adoption(catalogs: &mut Catalogs<'_>, opts: &Adoption) -> Result<Value> {
     result["criterion"] = json!(opts.criterion);
     result["condition"] = condition.clone();
     if result["state"] == "adopted" {
-        let mut chain = vec![
+        let chain = vec![
             json!(opts.criterion),
             json!(commit),
             json!(tag),
@@ -203,10 +203,7 @@ pub fn adoption(catalogs: &mut Catalogs<'_>, opts: &Adoption) -> Result<Value> {
             json!(opts.host_commit),
             result["execution"]["entry"].clone(),
         ];
-        if opts.reverse {
-            chain.reverse();
-        }
-        result["path"] = json!(chain);
+        result["path"] = Value::Array(adoption_path(chain, opts.reverse));
     }
     Ok(result)
 }
@@ -218,30 +215,20 @@ enum Snapshot {
     Catalog(Arc<Value>),
 }
 
-// verus-boundary 978885879f9204e20adb7aaf79acae9cf3cb0afb012dfb9ae2d277e9e6879dc2 Dispatches parsed CLI arguments and the loaded product JSON to the release or history reader.
+// verus-boundary 6f0a1563638d9f3c61498f9da3dd1f5eabbd9931efbb59aa57e22024cac04915 Supplies the native product prefix split to lookup and loads the selected catalog for the release or version reader.
 pub fn query(
     catalogs: &mut Catalogs<'_>,
-    command: &str,
+    gh: &dyn Github,
     argument: &str,
     tag: Option<&str>,
 ) -> Result<Value> {
-    let product = if command == "versions" {
-        argument.split('/').next().unwrap_or("")
-    } else {
-        argument
-    };
+    let (product, request) = lookup(argument, tag, |id| id.split('/').next().unwrap_or(""));
     let repo = format!("{PREFIX}{product}");
+    let reader = catalogs.reader;
     let current = catalogs.load(&repo)?;
-    match command {
-        "release" => release(
-            &CommandGithub,
-            &GitCatalogReader,
-            &repo,
-            current,
-            tag.ok_or("expected release tag")?,
-        ),
-        "versions" => versions(&CommandGithub, &GitCatalogReader, &repo, current, argument),
-        _ => Err(format!("unknown release command {command}")),
+    match request {
+        Lookup::Release(tag) => release(gh, reader, &repo, current, tag),
+        Lookup::Versions(feature) => versions(gh, reader, &repo, current, feature),
     }
 }
 
@@ -474,15 +461,12 @@ fn versions(
     )
 }
 
-// verus-boundary 0a90d05960a8b184a8244c762a468e476aa679b973addc9716353c269f3594bf Reads requirement IDs from the requirements and deliveries arrays in the validated JSON document.
+// verus-boundary 2ab917a128672d303f26b4ca2b398d55823d0d06ef56d10388160ef29b1a5a42 Reads validated JSON arrays and uses first_matching on requirement IDs or their delivery references.
 fn contains_feature(catalog: &Value, feature: &str) -> bool {
     [("requirements", "id"), ("deliveries", "requirement")]
         .iter()
         .any(|&(array, key)| {
-            catalog[array]
-                .as_array()
-                .expect("validated catalog")
-                .iter()
-                .any(|r| r[key] == feature)
+            let rows = catalog[array].as_array().expect("validated catalog");
+            first_matching(rows, |r| r[key] == feature).is_some()
         })
 }

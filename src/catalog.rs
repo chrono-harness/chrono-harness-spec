@@ -414,7 +414,7 @@ pub struct Catalogs<'a> {
     pub hosts: BTreeMap<String, String>,
     pub(crate) separate_provider_reader: bool,
     loaded: BTreeMap<String, Value>,
-    reader: &'a dyn FixedCatalogReader,
+    pub(crate) reader: &'a dyn FixedCatalogReader,
 }
 impl<'a> Catalogs<'a> {
     // verus-boundary d799bbc4925739fdf63a01c45aa4f7b8d05de3be4f02dd29ec5e2480a5e27a12 Decodes index entries, passing names, pins, host locales and overrides to valid_id, accepts_pin, host_locale and new_definition.
