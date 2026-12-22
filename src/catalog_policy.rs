@@ -1091,6 +1091,65 @@ pub fn trace_registered(count: usize, gap: bool) -> bool {
     count == 1 && !gap
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(direction =>
+    ensures
+        (direction@ == "input-to-condition"@) == input,
+        (direction@ == "failure-to-condition"@) == (!input && failure),
+        (direction@ == "condition-to-input"@) == (!input && !failure && criterion),
+        (direction@ == "run-to-condition"@) == (!input && !failure && !criterion)
+))]
+pub fn trace_direction(input: bool, failure: bool, criterion: bool) -> &'static str {
+    if input {
+        "input-to-condition"
+    } else if failure {
+        "failure-to-condition"
+    } else if criterion {
+        "condition-to-input"
+    } else {
+        "run-to-condition"
+    }
+}
+
+/// Only resolved traces support candidate and producer inspection.
+#[cfg_attr(verus_keep_ghost, verus_spec(result =>
+    ensures
+        (result == Ok::<bool, &str>(true)) == (status@ == "resolved"@),
+        (result == Ok::<bool, &str>(false)) ==
+            (status@ == "transport"@ || status@ == "conflict"@ || status@ == "missing"@),
+        result matches Err(reason) ==> reason@ == "unsupported CI trace state"@
+))]
+pub fn resolved_trace(status: &str) -> Result<bool, &'static str> {
+    if status == "resolved" {
+        Ok(true)
+    } else if status == "transport" || status == "conflict" || status == "missing" {
+        Ok(false)
+    } else {
+        Err("unsupported CI trace state")
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(out =>
+    ensures match candidate {
+        None => out matches Err(e) && e@ == "missing candidate identity"@,
+        Some(id) => if requested matches Some(wanted) && wanted@ != id@ {
+            out matches Err(e) && e@ == "wrong candidate"@
+        } else {
+            out == Ok::<(), &str>(())
+        },
+    }
+))]
+pub fn trace_candidate(candidate: Option<&str>, requested: Option<&str>) -> Result<(), &'static str> {
+    let Some(id) = candidate else {
+        return Err("missing candidate identity");
+    };
+    if let Some(wanted) = requested {
+        if wanted != id {
+            return Err("wrong candidate");
+        }
+    }
+    Ok(())
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(result =>
     ensures
         result.is_none() == (original@ =~= copy@),
