@@ -379,6 +379,30 @@ mod tests {
     }
 
     #[test]
+    fn catalog_cache_keeps_one_success_and_never_caches_a_failed_read() {
+        let sample = Sample::new();
+        let proposal = sample.dir.join("proposal.json");
+        let overrides = [("pr".into(), proposal.clone())];
+        let mut c = Catalogs::open(&sample.dir, Some(&sample.dir), &overrides, &sample).unwrap();
+        assert_eq!(c.checkout(MAIN), sample.dir.canonicalize().unwrap().parent().map(Path::to_owned));
+        assert_eq!(c.checkout(REPO), Some(sample.dir.join("pr")));
+        assert_eq!(c.checkout("unknown"), None);
+        assert!(c.lookup("pr/new").unwrap_err().contains("proposal.json"));
+        let proposed = catalog(REPO, vec![row("pr/other", &[]), row("pr/new", &[])]);
+        fs::write(&proposal, proposed.to_string()).unwrap();
+        assert_eq!(c.lookup("pr/new").unwrap()["id"], "pr/new");
+        fs::remove_file(&proposal).unwrap();
+        assert_eq!(c.load(REPO).unwrap(), &proposed);
+        assert_eq!(c.lookup("pr/absent").unwrap_err(), format!("{REPO}: unknown SPEC ID pr/absent"));
+        assert!(sample.reads.lock().unwrap().is_empty());
+        let mut unbound = Catalogs::open(&sample.dir, None, &[], &sample).unwrap();
+        assert_eq!(unbound.checkout(MAIN), None);
+        assert_eq!(unbound.checkout(REPO), None);
+        assert!(query(&mut unbound, "show", Some("absent/item")).unwrap_err().contains("absent from sources.json"));
+        assert!(sample.reads.lock().unwrap().is_empty());
+    }
+
+    #[test]
     fn catalog_candidates_never_fall_back_to_local_or_pinned_contents() {
         let sample = Sample::new();
         let path = sample.dir.join("override.json");

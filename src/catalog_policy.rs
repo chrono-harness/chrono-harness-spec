@@ -32,6 +32,24 @@ pub fn plan_exit(status: Option<&str>) -> u8 {
     }
 }
 
+pub enum QueryOutput<T> {
+    Stdout(T),
+    Stderr(T),
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result =>
+    ensures result == match query {
+        Ok((value, status)) => (QueryOutput::Stdout(value), status),
+        Err(reason) => (QueryOutput::Stderr(reason), 2u8),
+    }
+))]
+pub fn query_output<T>(query: Result<(T, u8), T>) -> (QueryOutput<T>, u8) {
+    match query {
+        Ok((value, status)) => (QueryOutput::Stdout(value), status),
+        Err(reason) => (QueryOutput::Stderr(reason), 2),
+    }
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(required =>
     ensures required == (candidates == 0 && hosts > 0)
 ))]
@@ -188,6 +206,79 @@ pub fn catalog_source<'a, T>(
     match pin {
         Some(oid) => Some(CatalogSource::Pinned(oid)),
         None => None,
+    }
+}
+
+/// A cache hit cannot depend on a second read of a moving endpoint.
+#[cfg_attr(verus_keep_ghost, verus_spec(out =>
+    requires !loaded ==> read.requires(()),
+    ensures if loaded { out == Ok::<Option<T>, E>(None) }
+        else { match out {
+            Ok(Some(doc)) => read.ensures((), Ok::<T, E>(doc)),
+            Ok(None) => false,
+            Err(e) => read.ensures((), Err::<T, E>(e)),
+        } }
+))]
+pub fn missing_catalog<T, E>(
+    loaded: bool,
+    read: impl FnOnce() -> Result<T, E>,
+) -> Result<Option<T>, E> {
+    if loaded {
+        return Ok(None);
+    }
+    Ok(Some(read()?))
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(out =>
+    requires forall|i: int| 0 <= i < rows.len() ==> matches.requires((&rows@[i],)),
+    ensures match out {
+        Some(row) => exists|i: int| 0 <= i < rows.len() && *row == rows@[i]
+            && #[trigger] matches.ensures((&rows@[i],), true)
+            && forall|j: int| 0 <= j < i ==> matches.ensures((&rows@[j],), false),
+        None => forall|i: int| 0 <= i < rows.len() ==> matches.ensures((&rows@[i],), false),
+    }
+))]
+pub fn requirement_row<T>(rows: &[T], matches: impl Fn(&T) -> bool) -> Option<&T> {
+    let mut i = 0;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant i <= rows.len(),
+            forall|j: int| 0 <= j < rows.len() ==> matches.requires((&rows@[j],)),
+            forall|j: int| 0 <= j < i ==> matches.ensures((&rows@[j],), false),
+        decreases rows.len() - i
+    ))]
+    while i < rows.len() {
+        if matches(&rows[i]) {
+            return Some(&rows[i]);
+        }
+        i += 1;
+    }
+    None
+}
+
+pub enum FragmentEdge {
+    Unpinned,
+    Foreign,
+    Owned,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(out =>
+    ensures
+        (out == FragmentEdge::Unpinned) == (!from_fixed || !to_fixed),
+        (out == FragmentEdge::Foreign) == (from_fixed && to_fixed && !from_owner && !to_owner),
+        (out == FragmentEdge::Owned) == (from_fixed && to_fixed && (from_owner || to_owner))
+))]
+pub fn fragment_edge(
+    from_fixed: bool,
+    to_fixed: bool,
+    from_owner: bool,
+    to_owner: bool,
+) -> FragmentEdge {
+    if !from_fixed || !to_fixed {
+        FragmentEdge::Unpinned
+    } else if from_owner || to_owner {
+        FragmentEdge::Owned
+    } else {
+        FragmentEdge::Foreign
     }
 }
 

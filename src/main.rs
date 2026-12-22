@@ -127,8 +127,8 @@ fn show_text(result: &Value) -> String {
     text
 }
 
-// verus-boundary 8934abe58aeaaccd8a4c67d5a8e84f25b93cc4a97f3dc681a02b09bd07285905 Adapt CLI commands, JSON and catalog queries to select_plan, plan_exit and check_host_bindings. Render other query results and propagate reader errors.
-fn execute(cli: Cli) -> Result<(String, ExitCode), String> {
+// verus-boundary a14d3714702255c929f3effa2331c1bd23c6c31922e7f2fa09352865d265a610 Passes native CLI arguments and catalog records to queries, select_plan, plan_exit and check_host_bindings and serializes results.
+fn execute(cli: Cli) -> Result<(String, u8), String> {
     if let Command::Plan {
         fragment,
         base,
@@ -141,7 +141,7 @@ fn execute(cli: Cli) -> Result<(String, ExitCode), String> {
             || concepts::host_plan(base.as_deref(), candidate.as_deref(), report.as_deref()),
             concepts::plan,
         )?;
-        let status = ExitCode::from(catalog_policy::plan_exit(plan["status"].as_str()));
+        let status = catalog_policy::plan_exit(plan["status"].as_str());
         return Ok((
             serde_json::to_string_pretty(&plan).map_err(|e| e.to_string())?,
             status,
@@ -167,7 +167,7 @@ fn execute(cli: Cli) -> Result<(String, ExitCode), String> {
         Command::Show { id, format } => {
             let result = graph::query(&mut catalogs, "show", Some(&id))?;
             if matches!(format, Format::Text) {
-                return Ok((show_text(&result), ExitCode::SUCCESS));
+                return Ok((show_text(&result), 0));
             }
             result
         }
@@ -195,22 +195,19 @@ fn execute(cli: Cli) -> Result<(String, ExitCode), String> {
         }
     };
     serde_json::to_string_pretty(&result)
-        .map(|s| (s, ExitCode::SUCCESS))
+        .map(|s| (s, 0))
         .map_err(|e| e.to_string())
 }
 
-// verus-boundary 6344ec2af264cb62c232357b3ad45d0877b8635568afe721300d4c6316fd4778 Maps clap input and query results to the process exit status and output streams.
+// verus-boundary 6aca0700c9ab99bd23bf1b8045bd87689599033f4327fe5b4db63286ca4e840b Parses arguments and writes the value or diagnostic and exit code selected by query_output.
 fn main() -> ExitCode {
-    match execute(Cli::parse()) {
-        Ok((output, status)) => {
-            println!("{output}");
-            status
-        }
-        Err(cause) => {
-            eprintln!("spec: {cause}");
-            ExitCode::from(2)
-        }
+    use catalog_policy::QueryOutput;
+    let (output, code) = catalog_policy::query_output(execute(Cli::parse()));
+    match output {
+        QueryOutput::Stdout(value) => println!("{value}"),
+        QueryOutput::Stderr(cause) => eprintln!("spec: {cause}"),
     }
+    ExitCode::from(code)
 }
 
 #[cfg(test)]
@@ -218,6 +215,97 @@ mod tests {
     use super::*;
     use clap::CommandFactory;
     use serde_json::json;
+
+    #[test]
+    fn catalog_cli_projects_only_related_nodes_and_preserves_diagnostics() {
+        use catalog_policy::{QueryOutput, query_output};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let write = |name: &str, doc: Value| {
+            std::fs::write(root.join(name), doc.to_string()).unwrap();
+        };
+        let run = |args: &[&str]| {
+            let mut argv = vec!["chrono-spec", "--spec-dir", root.to_str().unwrap()];
+            argv.extend_from_slice(args);
+            query_output(execute(Cli::try_parse_from(argv).unwrap()))
+        };
+        let stdout = |args: &[&str]| {
+            let (QueryOutput::Stdout(value), 0) = run(args) else {
+                panic!("expected successful output for {args:?}");
+            };
+            value
+        };
+        let read = |args: &[&str]| serde_json::from_str::<Value>(&stdout(args)).unwrap();
+        let row = |id: &str, requires: &[&str]| json!({
+            "id":id, "title":id, "behavior":"Read the catalog.",
+            "acceptance":["Returns the source."], "requires":requires
+        });
+        let catalog = |rows: Vec<Value>| json!({
+            "schema":2, "repository":catalog::MAIN, "requirements":rows, "deliveries":[]
+        });
+        write("sources.json", json!({"schema":1,"repositories":{}}));
+        write("catalog.json", catalog(vec![
+            row("main/root", &["main/leaf"]),
+            row("main/unrelated", &[]),
+            row("main/leaf", &[]),
+        ]));
+        assert_eq!(read(&["list"]), json!({"products":["main"]}));
+        assert_eq!(read(&["list", "main"])["requirements"][0]["id"], "main/leaf");
+        assert_eq!(read(&["show", "main/root"])["source"],
+            json!({"repository":catalog::MAIN,"path":"spec/catalog.json"}));
+        assert_eq!(stdout(&["show", "main/root", "--format", "text"]),
+            "main/root (main/root)\n\nRead the catalog.\n\nAcceptance criteria\n- Returns the source.\n\nPrerequisites  main/leaf");
+        for (command, id, related) in [
+            ("needs", "main/root", "main/leaf"),
+            ("impact", "main/leaf", "main/root"),
+        ] {
+            assert_eq!(read(&[command, id]),
+                json!({"id":id,"related":[related],"edges":[["main/root","main/leaf"]]}));
+        }
+        assert_eq!(read(&["check"]), json!({"repositories":1,"requirements":3,"requires_edges":1}));
+        let candidate = root.join("alternative.json");
+        let args = ["check", "--candidate", "main", candidate.to_str().unwrap()];
+        write("alternative.json", catalog(vec![row("main/only", &[])]));
+        assert_eq!(read(&args)["requirements"], 1);
+        write("alternative.json", catalog(vec![
+            row("main/outer", &["main/a"]), row("main/a", &["main/b"]), row("main/b", &["main/a"]),
+        ]));
+        let (QueryOutput::Stderr(error), 2) = run(&args) else { panic!("expected cycle"); };
+        assert_eq!(error, "dependency cycle: main/a -> main/b -> main/a");
+        let (QueryOutput::Stderr(error), 2) = run(&["show", "main/missing"]) else {
+            panic!("expected missing ID");
+        };
+        assert_eq!(error, format!("{}: unknown SPEC ID main/missing", catalog::MAIN));
+    }
+
+    #[test]
+    fn fragment_cli_keeps_blocked_plans_on_stdout_and_rejects_invalid_owners() {
+        use catalog_policy::{QueryOutput, query_output};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fragment.json");
+        let rev = "1".repeat(40);
+        let id = format!("ci@{rev}:operation:dev:one:read");
+        let mut doc = json!({
+            "schema":"chrono-concepts/v1", "repository":"chrono-harness/chrono-harness-ci",
+            "commit":rev, "nodes":[{"kind":"operation","stage":"dev","instance":"one",
+            "key":"read","source":"one"}], "edges":[{"from":id,"to":id,"relation":"waits","source":"self"}]
+        });
+        let run = |doc: &Value| {
+            std::fs::write(&path, doc.to_string()).unwrap();
+            let cli = Cli::try_parse_from(["chrono-spec","plan","--fragment",path.to_str().unwrap()]).unwrap();
+            query_output(execute(cli))
+        };
+        let (QueryOutput::Stdout(blocked), 1) = run(&doc) else { panic!("expected blocked"); };
+        let report: Value = serde_json::from_str(&blocked).unwrap();
+        assert_eq!(report["status"], "blocked");
+        assert_eq!(report["cycles"][0][0]["consumer"], id);
+        doc["edges"] = json!([]);
+        let (QueryOutput::Stdout(ready), 0) = run(&doc) else { panic!("expected ready"); };
+        assert_eq!(serde_json::from_str::<Value>(&ready).unwrap()["order"], json!([id]));
+        doc["repository"] = json!("chrono-harness/chrono-harness--invalid");
+        let (QueryOutput::Stderr(error), 2) = run(&doc) else { panic!("expected rejected owner"); };
+        assert_eq!(error, format!("{}: invalid owner or commit", path.display()));
+    }
 
     #[test]
     fn plans_select_one_reader_and_preserve_input_order_and_errors() {

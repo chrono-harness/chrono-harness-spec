@@ -560,22 +560,23 @@ impl<'a> Catalogs<'a> {
         Ok(())
     }
 
-    // verus-boundary 12025789e15685fa1f15dde4243696782b777084e8bdc55f94fffd68991b13f6 Looks up the accepted catalog by repository in this invocation or delegates its first read to read_document.
+    // verus-boundary 256fb6f830957e776a89aa9d4a3af2779c14f7752c90cd8c3716076e474dae2e Uses map membership and the native document reader with missing_catalog before caching the result.
     pub fn load(&mut self, repo: &str) -> Result<&Value> {
-        if !self.loaded.contains_key(repo) {
-            let doc = self.read_document(repo)?;
+        let missing = policy::missing_catalog(self.loaded.contains_key(repo), || {
+            self.read_document(repo)
+        })?;
+        if let Some(doc) = missing {
             self.loaded.insert(repo.to_string(), doc);
         }
         Ok(&self.loaded[repo])
     }
-    // verus-boundary f868f4064a3d7f3e064a6409ae6ef0f36275bce7ab1f531825b6b210c7bfd70c Locates the owned requirement in the decoded catalog and reports its ID on lookup failure.
+    // verus-boundary 8b801285d80212e4d0e5a98f89e214129b0ae425e9465e9e51fd9afbead577d4 Supplies the catalog rows and native JSON ID comparisons to requirement_row and formats a miss.
     pub fn lookup(&mut self, id: &str) -> Result<&Value> {
         let repo = owner(id)?;
-        self.load(&repo)?["requirements"]
+        let rows = self.load(&repo)?["requirements"]
             .as_array()
-            .unwrap()
-            .iter()
-            .find(|row| row["id"] == id)
+            .ok_or("expected requirements array")?;
+        policy::requirement_row(rows, |row| row["id"] == id)
             .ok_or_else(|| format!("{repo}: unknown SPEC ID {id}"))
     }
 }
