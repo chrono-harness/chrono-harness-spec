@@ -204,6 +204,177 @@ fn catalog() -> Value {
         "deliveries":[{"requirement":ID,"tag":TAG,"state":"ready","change":"fixed","evidence":["https://example.com/result"]}]})
 }
 
+#[cfg(unix)]
+#[test]
+fn github_command_keeps_argv_launch_error_and_failed_process_separate() {
+    use github::CommandGithub;
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::{ExitStatus, Output};
+    let gh = CommandGithub(|command| {
+        assert_eq!(command.get_program(), "gh");
+        let args = command.get_args().map(|v| v.to_str().unwrap()).collect::<Vec<_>>();
+        assert_eq!(&args[..3], ["api", "--hostname", "github.com"]);
+        let (status, message) = match &args[3..] {
+            ["graphql", "-f", "query=a b"] => (0, ""),
+            ["repos/not-found"] => (1, "gh: missing (HTTP 404)"),
+            ["repos/denied"] => (7, " gh: denied (HTTP 403)\n"),
+            ["repos/missing-tool"] => return Err(std::io::Error::other("unavailable")),
+            unexpected => panic!("unexpected command {unexpected:?}"),
+        };
+        Ok(Output {
+            status: ExitStatus::from_raw(status << 8),
+            stdout: vec![0, 0xff],
+            stderr: message.as_bytes().to_vec(),
+        })
+    });
+    assert_eq!(gh.run(&["graphql", "-f", "query=a b"]).unwrap(), [0, 0xff]);
+    assert_eq!(github::api(&gh, "repos/not-found", true).unwrap(), None);
+    assert_eq!(github::api(&gh, "repos/not-found", false).unwrap_err(),
+        "gh api repos/not-found (exit status: 1): gh: missing (HTTP 404)");
+    assert_eq!(github::api(&gh, "repos/denied", true).unwrap_err(),
+        "gh api repos/denied (exit status: 7): gh: denied (HTTP 403)");
+    assert_eq!(github::api(&gh, "repos/missing-tool", true).unwrap_err(), "gh api: unavailable");
+}
+
+#[test]
+fn release_listing_checks_draft_before_filtering_and_rejects_duplicate_tags() {
+    let list = |rows: &[Value]| {
+        let gh = Mock::new(vec![]);
+        let page = rows.iter().map(Value::to_string).collect::<Vec<_>>().join("\n");
+        gh.replies.borrow_mut().push_back(Ok(page.into_bytes()));
+        let result = github::list(&gh, REPO);
+        let calls = gh.calls.borrow();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0][0], "--paginate");
+        assert_eq!(calls[0][1], format!("repos/{REPO}/releases?per_page=100"));
+        result
+    };
+    let ignored = json!({"tag_name":"next","draft":false});
+    let rows = list(&[ignored.clone(), metadata(), ignored]).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[TAG], metadata());
+    assert_eq!(list(&[metadata(), metadata()]).unwrap_err(),
+        format!("{REPO}: inconsistent duplicate Release {TAG}"));
+    assert_eq!(list(&[json!({"tag_name":"next"}), metadata()]).unwrap_err(),
+        format!("{REPO}: malformed release listing"));
+}
+
+fn release_catalogs(dir: &Path, doc: &Value) -> Catalogs<'static> {
+    let index = json!({"schema":1,"repositories":{(REPO):COMMIT}});
+    std::fs::write(dir.join("sources.json"), index.to_string()).unwrap();
+    let path = dir.join("local.json");
+    std::fs::write(&path, doc.to_string()).unwrap();
+    Catalogs::open(dir, None, &[("pr".into(), path)], &NoDefinitions).unwrap()
+}
+
+fn release_snapshot(doc: &Value, meta: Value) -> Mock {
+    use base64::Engine;
+    let raw = doc.to_string();
+    let hash = oid(&raw);
+    let tree = "b".repeat(40);
+    Mock::new(vec![
+        meta,
+        json!({"ref":format!("refs/tags/{TAG}"),"object":{"type":"commit","sha":COMMIT}}),
+        json!({"truncated":false,"tree":[{"type":"tree","path":"spec","sha":tree}]}),
+        json!({"truncated":false,"tree":[{"type":"blob","mode":"100644","path":"catalog.json","sha":hash}]}),
+        json!({"encoding":"base64","content":base64::engine::general_purpose::STANDARD.encode(raw)}),
+    ])
+}
+
+fn current_catalog() -> Value {
+    let mut doc = catalog();
+    doc["schema"] = json!(2);
+    doc["requirements"][0] = json!({"id":ID,"title":"Read selected run","behavior":"Read the job result",
+        "acceptance":["Read the run","Read the selected attempt"],"requires":[]});
+    doc
+}
+
+#[test]
+fn release_query_selects_one_endpoint_and_keeps_blob_failures() {
+    let dir = tempfile::tempdir().unwrap();
+    let doc = current_catalog();
+    let mut catalogs = release_catalogs(dir.path(), &doc);
+    let gh = release_snapshot(&doc, metadata());
+    let one = query(&mut catalogs, &gh, "pr", Some(TAG)).unwrap();
+    assert_eq!(one["changes"], doc["deliveries"]);
+    assert_eq!(gh.calls.borrow()[0], [format!("repos/{REPO}/releases/tags/{TAG}")]);
+    assert!(gh.replies.borrow().is_empty());
+    let gh = Mock::new(vec![]);
+    gh.replies.borrow_mut().extend([Ok(vec![]), Ok(vec![])]);
+    let history = query(&mut catalogs, &gh, ID, None).unwrap();
+    assert_eq!(history["declarations"], doc["deliveries"]);
+    assert_eq!(history["versions"], json!([{
+        "repository":REPO,"tag":TAG,"changes":[],"publication":"unknown",
+        "declarations":doc["deliveries"]
+    }]));
+    assert_eq!(gh.calls.borrow()[0][0], "--paginate");
+    assert_eq!(query(&mut catalogs, &gh, "pr/missing", None).unwrap_err(),
+        "unknown requirement in available catalogs: pr/missing");
+    assert!(contains_feature(&json!({"requirements":[],"deliveries":doc["deliveries"]}), ID));
+    for (blob, reason) in [
+        (json!({}), format!("{REPO}: invalid catalog blob encoding")),
+        (json!({"encoding":"base64"}), "invalid catalog blob contents".to_owned()),
+        (json!({"encoding":"base64","content":"e30="}), format!("{REPO}: catalog blob identity mismatch")),
+    ] {
+        let gh = release_snapshot(&doc, metadata());
+        *gh.replies.borrow_mut().back_mut().unwrap() = Ok(blob.to_string().into_bytes());
+        assert_eq!(query(&mut catalogs, &gh, "pr", Some(TAG)).unwrap_err(), reason);
+    }
+}
+
+#[test]
+fn adoption_reads_pinned_condition_and_local_receipts_in_both_directions() {
+    let dir = tempfile::tempdir().unwrap();
+    let doc = current_catalog();
+    let mut catalogs = release_catalogs(dir.path(), &doc);
+    let condition = &doc["requirements"][0]["acceptance"][1];
+    let label = crate::concepts::label(condition);
+    let mut opts = Adoption {
+        criterion: format!("{ID}@{COMMIT}:criterion:{label}"),
+        tag: TAG.into(),
+        asset: "tool".into(),
+        received: dir.path().join("tool"),
+        report: dir.path().join("report"),
+        host_commit: "c".repeat(40),
+        operation: None,
+        reverse: false,
+    };
+    let bytes = b"received binary";
+    let digest = crate::trace::sha(bytes);
+    let receipt = json!({"request":{"candidate":{"commit":opts.host_commit}},
+        "runner":{"path":"bin/runner","version":"0.1.22","sha256":digest}});
+    let mut meta = metadata();
+    let asset = json!({"name":"tool","digest":format!("sha256:{digest}")});
+    meta["assets"] = json!([{"name":"other"},asset]);
+    let mut check = |options: &Adoption, metadata: &Value| {
+        let gh = release_snapshot(&doc, metadata.clone());
+        let result = adoption(&mut catalogs, options, &gh).unwrap();
+        assert!(gh.replies.borrow().is_empty());
+        result
+    };
+    std::fs::write(&opts.received, bytes).unwrap();
+    let missing = check(&opts, &meta);
+    assert_eq!(missing["state"], "unknown");
+    assert!(missing["reason"].as_str().unwrap().contains(opts.report.to_str().unwrap()));
+    std::fs::write(&opts.report, receipt.to_string()).unwrap();
+    let forward = check(&opts, &meta);
+    assert_eq!(forward["state"], "adopted");
+    assert_eq!(forward["condition"], *condition);
+    assert_eq!(forward["report_sha256"], crate::trace::sha(receipt.to_string().as_bytes()));
+    assert_eq!(forward["path"], json!([opts.criterion,COMMIT,TAG,"tool",digest,opts.host_commit,"bin/runner"]));
+    opts.reverse = true;
+    assert_eq!(check(&opts, &meta)["path"],
+        json!(["bin/runner",opts.host_commit,digest,"tool",TAG,COMMIT,opts.criterion]));
+    std::fs::write(&opts.received, b"changed").unwrap();
+    let changed = check(&opts, &meta);
+    assert_eq!(changed["reason"], "received asset digest");
+    assert!(changed.get("path").is_none());
+    meta["assets"] = json!([asset,asset]);
+    assert_eq!(check(&opts, &meta)["reason"], "missing or ambiguous asset");
+    opts.criterion = format!("{ID}@{}:criterion:{label}", opts.host_commit);
+    assert_eq!(check(&opts, &meta)["reason"], "condition or tag commit");
+}
+
 fn graphql(values: Value) -> Value {
     json!({"data":{"repository":values}})
 }

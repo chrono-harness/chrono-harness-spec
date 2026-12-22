@@ -339,7 +339,7 @@ fn project(claim: &str, rule: &Value, loc: &Value, answer: &Value) -> Result<Val
     )
 }
 
-// verus-boundary 70dc1c90811baaa9f0aa3818417a8c045da0b58fd7a4a7429e6508da1e4fa57e Look up retained keys for fresh_origin, invoke the selected origin reader and preserve its result or failure.
+// verus-boundary 7acc4d1d290e68e585c1e53ea27b64b9a226f5482c1b454544bb6d7453fc124b Look up retained keys for fresh_origin and use the live trace or GitHub adoption reader, preserving failures for projection.
 fn originals(
     catalogs: &mut crate::catalog::Catalogs<'_>,
     policy: &Value,
@@ -364,6 +364,7 @@ fn originals(
                 Some(Origin::Adoption) => crate::releases::adoption(
                     catalogs,
                     &serde_json::from_value(q.clone()).map_err(parse)?,
+                    &crate::releases::GITHUB,
                 ),
                 None => return Err(format!("{id}: unsupported origin")),
             }

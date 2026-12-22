@@ -127,7 +127,7 @@ fn show_text(result: &Value) -> String {
     text
 }
 
-// verus-boundary a14d3714702255c929f3effa2331c1bd23c6c31922e7f2fa09352865d265a610 Passes native CLI arguments and catalog records to queries, select_plan, plan_exit and check_host_bindings and serializes results.
+// verus-boundary 34e4a8841a9680097ffc3029a6f0ce7f723594b1cc4f6ef0dadbebf5f2a01805 Passes parsed CLI arguments to queries, using the GitHub command for releases and adoption, and serializes policy outputs.
 fn execute(cli: Cli) -> Result<(String, u8), String> {
     if let Command::Plan {
         fragment,
@@ -175,7 +175,7 @@ fn execute(cli: Cli) -> Result<(String, u8), String> {
         Command::Impact { id } => graph::query(&mut catalogs, "impact", Some(&id))?,
         Command::Graph(options) => concepts::query(&mut catalogs, &options)?,
         Command::Trace(options) => trace::query(&mut catalogs, &options)?,
-        Command::Adoption(options) => releases::adoption(&mut catalogs, &options)?,
+        Command::Adoption(options) => releases::adoption(&mut catalogs, &options, &releases::GITHUB)?,
         Command::Plan { .. } => unreachable!(),
         Command::Assess(options) => evidence::query(&mut catalogs, &options)?,
         Command::Decide(options) => decision::query(&mut catalogs, &options)?,
@@ -188,10 +188,10 @@ fn execute(cli: Cli) -> Result<(String, u8), String> {
             summary
         }
         Command::Release { product, tag } => {
-            releases::query(&mut catalogs, "release", &product, Some(&tag))?
+            releases::query(&mut catalogs, &releases::GITHUB, &product, Some(&tag))?
         }
         Command::Versions { requirement } => {
-            releases::query(&mut catalogs, "versions", &requirement, None)?
+            releases::query(&mut catalogs, &releases::GITHUB, &requirement, None)?
         }
     };
     serde_json::to_string_pretty(&result)

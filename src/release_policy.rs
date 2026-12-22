@@ -8,6 +8,30 @@ pub fn unique_match(count: usize) -> bool {
     count == 1
 }
 
+pub enum Lookup<'a> {
+    Release(&'a str),
+    Versions(&'a str),
+}
+
+/// A tag selects one release. Without a tag the argument is a requirement ID.
+#[cfg_attr(verus_keep_ghost, verus_spec(out =>
+    requires tag.is_none() ==> product.requires((argument,)),
+    ensures match tag {
+        Some(t) => out == (argument, Lookup::Release(t)),
+        None => product.ensures((argument,), out.0) && out.1 == Lookup::Versions(argument),
+    }
+))]
+pub fn lookup<'a>(
+    argument: &'a str,
+    tag: Option<&'a str>,
+    product: impl FnOnce(&'a str) -> &'a str,
+) -> (&'a str, Lookup<'a>) {
+    match tag {
+        Some(t) => (argument, Lookup::Release(t)),
+        None => (product(argument), Lookup::Versions(argument)),
+    }
+}
+
 /// A request may carry an endpoint object or a direct commit.
 #[cfg_attr(verus_keep_ghost, verus_spec(selected =>
     ensures selected == match commit { Some(id) => id, None => candidate }
@@ -72,6 +96,16 @@ pub fn adoption_state(reason: Option<&str>) -> &'static str {
     } else {
         "mismatch"
     }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(out =>
+    ensures out@ == if reverse { path@.reverse() } else { path@ }
+))]
+pub fn adoption_path<T>(mut path: Vec<T>, reverse: bool) -> Vec<T> {
+    if reverse {
+        path.reverse();
+    }
+    path
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(out =>
@@ -200,6 +234,71 @@ pub fn publication_case(present: bool, public: bool) -> u8 {
 #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == (optional && not_found)))]
 pub fn absent_release(optional: bool, not_found: bool) -> bool {
     optional && not_found
+}
+
+pub enum ListingError {
+    MissingDraftFlag,
+    Duplicate,
+}
+
+/// Check the listing schema even for non-SemVer rows. Only index a valid tag once.
+#[cfg_attr(verus_keep_ghost, verus_spec(out =>
+    requires has_draft && semver ==> insert.requires(()),
+    ensures match out {
+        Err(ListingError::MissingDraftFlag) => !has_draft,
+        Err(ListingError::Duplicate) => has_draft && semver && insert.ensures((), false),
+        Ok(()) => has_draft && (!semver || insert.ensures((), true)),
+    }
+))]
+pub fn list_release(
+    has_draft: bool,
+    semver: bool,
+    insert: impl FnOnce() -> bool,
+) -> Result<(), ListingError> {
+    if !has_draft {
+        return Err(ListingError::MissingDraftFlag);
+    }
+    if semver && !insert() {
+        return Err(ListingError::Duplicate);
+    }
+    Ok(())
+}
+
+pub enum BlobError {
+    Encoding,
+    Contents,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(out =>
+    ensures match out {
+        Ok(text) => base64 && content == Some(text),
+        Err(BlobError::Encoding) => !base64,
+        Err(BlobError::Contents) => base64 && content.is_none(),
+    }
+))]
+pub fn blob_text(base64: bool, content: Option<&str>) -> Result<&str, BlobError> {
+    if !base64 {
+        return Err(BlobError::Encoding);
+    }
+    match content {
+        Some(text) => Ok(text),
+        None => Err(BlobError::Contents),
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(out =>
+    requires observed@ == expected@ ==> parse.requires(()),
+    ensures match out {
+        Some(result) => observed@ == expected@ && parse.ensures((), result),
+        None => observed@ != expected@,
+    }
+))]
+pub fn parse_blob<T>(observed: &str, expected: &str, parse: impl FnOnce() -> T) -> Option<T> {
+    if observed == expected {
+        Some(parse())
+    } else {
+        None
+    }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(out =>

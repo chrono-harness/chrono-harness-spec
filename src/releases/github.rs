@@ -1,8 +1,8 @@
 use super::{Result, Snapshot};
 use crate::catalog::{CatalogError, FixedCatalogReader, parse_catalog, valid_oid, valid_tag};
 use crate::release_policy::{
-    absent_release, catalog_blob, catalog_gaps, published_commit, query_errors_clear, tag_target,
-    tree_entry, use_inline_blob,
+    BlobError, ListingError, absent_release, blob_text, catalog_blob, catalog_gaps, list_release,
+    parse_blob, published_commit, query_errors_clear, tag_target, tree_entry, use_inline_blob,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::Value;
@@ -13,27 +13,28 @@ use std::{
     sync::Arc,
 };
 
-pub(super) trait Github {
+pub(crate) trait Github {
     fn run(&self, args: &[&str]) -> Result<Vec<u8>>;
 }
 
-pub(super) struct CommandGithub;
+pub(crate) struct CommandGithub(pub(super) fn(&mut Command) -> std::io::Result<std::process::Output>);
+pub(crate) const GITHUB: CommandGithub = CommandGithub(Command::output);
 impl Github for CommandGithub {
-    // verus-boundary 01832ef8b8bd8cd14214b5c280ffc407133286aa8d57055e073415dd553d1327 Starts gh with the GitHub hostname, captures its raw stdout and exit status, and propagates stderr.
+    // verus-boundary ecdc5878b909aa58d22f58df7b6a8956d3bdbecc5b4f85eec59732b92f6aac97 Builds gh api for github.com, supplies the native process status to fixed_read and formats launch and exit errors.
     fn run(&self, args: &[&str]) -> Result<Vec<u8>> {
-        let output = Command::new("gh")
-            .args(["api", "--hostname", "github.com"])
-            .args(args)
-            .output()
-            .map_err(|e| format!("gh api: {e}"))?;
-        if !output.status.success() {
-            return Err(format!(
+        let mut command = Command::new("gh");
+        command.args(["api", "--hostname", "github.com"]).args(args);
+        let attempt = (self.0)(&mut command)
+            .map(|out| (out.status.success(), out))
+            .map_err(|e| format!("gh api: {e}"));
+        let output = crate::catalog_policy::fixed_read(attempt, |out| {
+            format!(
                 "gh api {} ({}): {}",
                 args.first().unwrap_or(&""),
-                output.status,
-                String::from_utf8_lossy(&output.stderr).trim()
-            ));
-        }
+                out.status,
+                String::from_utf8_lossy(&out.stderr).trim()
+            )
+        })?;
         Ok(output.stdout)
     }
 }
@@ -90,22 +91,21 @@ pub(super) fn tag_commit(gh: &dyn Github, repo: &str, tag: &str, encoded: &str) 
     }
 }
 
-// verus-boundary 45c94590999752f0b7becffcb7bfec379059abc9482d03aaa73f9b47f5d8c379 Reads a GitHub blob and decodes its declared base64 payload.
+// verus-boundary 994c48dd346ce8f27032bb2d346191024b6568943756627c0d1f9df5838537a1 Supplies encoding and JSON content to blob_text before decoding base64 bytes.
 fn blob_bytes(gh: &dyn Github, repo: &str, oid: &str) -> Result<Vec<u8>> {
     let obj = get(gh, &format!("repos/{repo}/git/blobs/{oid}"))?;
-    if obj["encoding"] != "base64" {
-        return Err(format!("{repo}: invalid catalog blob encoding"));
-    }
-    let text = obj["content"]
-        .as_str()
-        .ok_or("invalid catalog blob contents")?;
+    let text = blob_text(obj["encoding"] == "base64", obj["content"].as_str())
+        .map_err(|error| match error {
+            BlobError::Encoding => format!("{repo}: invalid catalog blob encoding"),
+            BlobError::Contents => "invalid catalog blob contents".to_owned(),
+        })?;
     let encoded: Vec<_> = text.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
     STANDARD
         .decode(encoded)
         .map_err(|e| format!("{repo}: invalid catalog blob contents: {e}"))
 }
 
-// verus-boundary ce515ff5bb5d51719ccb0fb89cf8427759a788a6e4b0f4b7fe15634245c31720 Computes the Git blob digest with SHA-1 and sends matched bytes to the catalog parser, preserving read errors.
+// verus-boundary 4bbab53a9ef33b943bc851d3220e5036de955691b8b0a9561cb28c5ae7d6c310 Computes the Git blob digest and passes it to parse_blob to gate catalog parsing, preserving read errors.
 fn decode(
     reader: &dyn FixedCatalogReader,
     repo: &str,
@@ -120,10 +120,9 @@ fn decode(
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect();
-    if actual != oid {
-        return Err(format!("{repo}: catalog blob identity mismatch"));
-    }
-    match parse_catalog(bytes, repo, true, None, reader) {
+    let parsed = parse_blob(&actual, oid, || parse_catalog(bytes, repo, true, None, reader))
+        .ok_or_else(|| format!("{repo}: catalog blob identity mismatch"))?;
+    match parsed {
         Ok(c) => Ok(Snapshot::Catalog(Arc::new(c))),
         Err(CatalogError::Invalid(reason)) => Ok(Snapshot::Invalid(format!(
             "{repo}:spec/catalog.json (blob {oid}): {reason}"
@@ -170,7 +169,7 @@ pub(super) fn catalog_at(
     decode(reader, repo, &oid, &blob_bytes(gh, repo, &oid)?)
 }
 
-// verus-boundary 5b48968931923e49a9e6b5fae5ce766fb51baab5c05baa4240157486adcceb50 Runs the paginated GitHub Release listing and indexes valid SemVer records from its JSON line output.
+// verus-boundary c56e008f38014cb4d793e5be6e79cc536cdc13fb62bef8dcaad1b6cd211b2a5f Decodes paginated release JSON, passing the draft flag type, tag validity and native map insertion to list_release.
 pub(super) fn list(gh: &dyn Github, repo: &str) -> Result<BTreeMap<String, Value>> {
     let path = format!("repos/{repo}/releases?per_page=100");
     let fields =
@@ -185,12 +184,13 @@ pub(super) fn list(gh: &dyn Github, repo: &str) -> Result<BTreeMap<String, Value
             .as_str()
             .ok_or("malformed release tag")?
             .to_owned();
-        if !row["draft"].is_boolean() {
-            return Err(format!("{repo}: malformed release listing"));
-        }
-        if valid_tag(&tag) && releases.insert(tag.clone(), row).is_some() {
-            return Err(format!("{repo}: inconsistent duplicate Release {tag}"));
-        }
+        list_release(row["draft"].is_boolean(), valid_tag(&tag), || {
+            releases.insert(tag.clone(), row).is_none()
+        })
+        .map_err(|error| match error {
+            ListingError::MissingDraftFlag => format!("{repo}: malformed release listing"),
+            ListingError::Duplicate => format!("{repo}: inconsistent duplicate Release {tag}"),
+        })?;
     }
     Ok(releases)
 }
