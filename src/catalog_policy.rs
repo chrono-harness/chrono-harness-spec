@@ -465,6 +465,37 @@ pub fn receipt_scope(object: bool, revision: bool, purpose: bool) -> bool {
     object && revision && purpose
 }
 
+/// Only the resolved member of this collection may reach the reader.
+#[cfg_attr(verus_keep_ghost, verus_spec(out =>
+    requires !normal ==> invalid.requires(()),
+        normal ==> resolve.requires(()),
+        forall|p: P| resolve.ensures((), Ok::<(P, bool), String>((p, true))) ==> read.requires((p,)),
+    ensures if !normal {
+        out matches Err(e) && invalid.ensures((), e)
+    } else {
+        (out matches Err(e) && resolve.ensures((), Err::<(P, bool), String>(e))) ||
+        exists|p: P, inside: bool| #[trigger] resolve.ensures((), Ok::<(P, bool), String>((p, inside))) &&
+            (if inside { read.ensures((p,), out) } else {
+                out matches Err(e) && e@ == "archive path escapes collection"@
+            })
+    }
+))]
+pub fn read_member<P, T>(
+    normal: bool,
+    invalid: impl FnOnce() -> String,
+    resolve: impl FnOnce() -> Result<(P, bool), String>,
+    read: impl FnOnce(P) -> Result<T, String>,
+) -> Result<T, String> {
+    if !normal {
+        return Err(invalid());
+    }
+    let (path, inside) = resolve()?;
+    if !inside {
+        return Err("archive path escapes collection".to_string());
+    }
+    read(path)
+}
+
 pub enum Observation {
     Support,
     Objection,

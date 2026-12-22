@@ -6,7 +6,7 @@ use crate::catalog_policy::{
 };
 use crate::catalog_policy::{
     archive_scope, earlier_report, gathered_archive, operation_receipt, producer_attempt,
-    unique_report,
+    read_member, unique_report,
 };
 use crate::catalog_policy::{
     producer_identity, run_identity, selected_operation, standalone_failure, standalone_identity,
@@ -90,25 +90,24 @@ fn compare(original: &[u8], copy: &[u8], expected: &Value) -> Value {
            "original_bytes":original.len(),"copy_bytes":copy.len(),"first_difference":first})
 }
 
-// verus-boundary 53e21789741c1961633753cef30cbeaca223563f4e9df810db2bd3374a3c03e2 Resolves only a manifest-selected path under the specified extracted archive.
+// verus-boundary 26c8bc873cda7fcbd805db0dcef9f56d6ea4c2ac30df80bb056cd168d1fcc200 Supply path components, canonical containment and file reads to read_member.
 fn member(root: &Path, relative: &Path) -> Result<Vec<u8>> {
     let base = root
         .canonicalize()
         .map_err(|e| format!("{}: {e}", root.display()))?;
-    if relative
-        .components()
-        .any(|c| !matches!(c, std::path::Component::Normal(_)))
-    {
-        return Err(format!("invalid member {}", relative.display()));
-    }
-    let file = base
-        .join(relative)
-        .canonicalize()
-        .map_err(|e| format!("{}: {e}", relative.display()))?;
-    if !file.starts_with(base) {
-        return Err("archive path escapes collection".into());
-    }
-    std::fs::read(file).map_err(|e| format!("{}: {e}", relative.display()))
+    let describe = |e| format!("{}: {e}", relative.display());
+    read_member(
+        relative
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_))),
+        || format!("invalid member {}", relative.display()),
+        || {
+            let file = base.join(relative).canonicalize().map_err(describe)?;
+            let inside = file.starts_with(&base);
+            Ok((file, inside))
+        },
+        |file| std::fs::read(file).map_err(describe),
+    )
 }
 
 // verus-boundary 3e16caef0237b98fca25f75196802e08fec0011069a41029e2474b1809292b25 Decode the production locator and serialize the reuse observation from producer_attempt.
@@ -540,6 +539,42 @@ fn selected(op: &Value, opts: &Options, unit_match: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn archive_member_checks_the_resolved_path_before_reading() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("collection");
+        let outside = temp.path().join("collection-old");
+        std::fs::create_dir_all(root.join("reports")).unwrap();
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(root.join("reports/check.json"), b"observed").unwrap();
+        std::fs::write(outside.join("check.json"), b"unrelated").unwrap();
+        let read = |name: &str| member(&root, Path::new(name));
+        assert_eq!(read("reports/check.json").unwrap(), b"observed");
+        for invalid in [
+            "../collection-old/check.json",
+            "missing/../check.json",
+            "/report",
+        ] {
+            assert_eq!(
+                read(invalid).unwrap_err(),
+                format!("invalid member {invalid}")
+            );
+        }
+        assert!(read("absent").unwrap_err().starts_with("absent: "));
+        assert!(read("reports").unwrap_err().starts_with("reports: "));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            symlink(&outside, root.join("outside")).unwrap();
+            symlink("reports", root.join("inside")).unwrap();
+            assert_eq!(
+                read("outside/check.json").unwrap_err(),
+                "archive path escapes collection"
+            );
+            assert_eq!(read("inside/check.json").unwrap(), b"observed");
+        }
+    }
     struct Ci(Value);
     impl concepts::Host for Ci {
         fn call(&self, tool: &str, args: &[&str], input: Option<&Value>) -> Result<Vec<u8>> {
