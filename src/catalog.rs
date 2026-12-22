@@ -570,13 +570,13 @@ impl<'a> Catalogs<'a> {
         }
         Ok(&self.loaded[repo])
     }
-    // verus-boundary 8b801285d80212e4d0e5a98f89e214129b0ae425e9465e9e51fd9afbead577d4 Supplies the catalog rows and native JSON ID comparisons to requirement_row and formats a miss.
+    // verus-boundary 9e2014b8f5d491d5d692aabe20489bac17b2d72d7718bfea8525fa02051ce6a5 Supplies decoded requirement IDs to first_matching and formats a lookup miss.
     pub fn lookup(&mut self, id: &str) -> Result<&Value> {
         let repo = owner(id)?;
         let rows = self.load(&repo)?["requirements"]
             .as_array()
             .ok_or("expected requirements array")?;
-        policy::requirement_row(rows, |row| row["id"] == id)
+        policy::first_matching(rows, |row| row["id"] == id)
             .ok_or_else(|| format!("{repo}: unknown SPEC ID {id}"))
     }
 }

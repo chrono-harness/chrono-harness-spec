@@ -375,7 +375,7 @@ fn originals(
     Ok(originals)
 }
 
-// verus-boundary fbbbab913fa6344e029dc1817b8ef643efce70c260ed59ce363eddb0ba956b54 Read time, purpose and receiver files, reject reserved origin records and run the evaluation selected by reassess.
+// verus-boundary 13dce26031028f3d5ad0936b7fc8f5a7f60fa216971eb3fd71396481389e55ba Reads time, purpose and policy files and uses retained_source and reassess to select records and reevaluation.
 pub fn query(catalogs: &mut crate::catalog::Catalogs<'_>, opts: &Options) -> Result<Value> {
     let policy = file(&opts.policy)?;
     if let Some(claim) = &opts.claim {
@@ -401,7 +401,7 @@ pub fn query(catalogs: &mut crate::catalog::Catalogs<'_>, opts: &Options) -> Res
         .unwrap_or_else(|| json!({}));
     let retained = records.as_object().ok_or("expected records object")?;
     for (id, r) in retained {
-        if r["source"].as_str().and_then(origin).is_some() {
+        if !crate::catalog_policy::retained_source(r["source"].as_str()) {
             return Err(format!("{id}: live authorities require an original"));
         }
     }

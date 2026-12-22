@@ -18,18 +18,20 @@ pub struct Options {
     evidence: evidence::Options,
 }
 
-// verus-boundary a74b5dfa19489d516fb5b4cebd6ec5a38bc702bf1b07404219938efd84ceb427 Load assessment and files and dispatch by JSON shape. Only joint rules expose opportunity.
+// verus-boundary 17233f7acec5fabcfb86c0b3aea97da341da69abb9b618d065936a95e938601a Supplies the JSON rules field and both native policy evaluators to select_case and serializes the assessment.
 pub fn query(catalogs: &mut crate::catalog::Catalogs<'_>, opts: &Options) -> Result<Value> {
     let assessment = evidence::query(catalogs, &opts.evidence)?;
     let case = file(&opts.case)?;
     let window = file(&opts.window)?;
-    let mut answer = if case.get("rules").is_some() {
-        joint(&case, &window, &assessment)?
-    } else {
-        let mut comparison = decide(&case, &window, &assessment["claims"], false)?;
-        comparison["scope_source"] = json!("caller-table");
-        comparison
-    };
+    let mut answer = catalog_policy::select_case(
+        case.get("rules").is_some(),
+        || joint(&case, &window, &assessment),
+        || {
+            let mut comparison = decide(&case, &window, &assessment["claims"], false)?;
+            comparison["scope_source"] = json!("caller-table");
+            Ok(comparison)
+        },
+    )?;
     answer["assessment"] = assessment;
     Ok(answer)
 }
@@ -188,24 +190,23 @@ fn joint(case: &Value, window: &Value, assessment: &Value) -> Result<Value> {
     Ok(result)
 }
 
-// verus-boundary 4dcb58c14cc71adb4141ba663c0d5d6ff460769023b8b7cd45a2a993d4edd65f Parses an explicit domain or preference order, rejecting duplicates rather than changing their weight.
+// verus-boundary 8ab347e1126e94b580743c047fc94dc45105d6c1a50abe8687e70aee0df61419 Supplies trimmed strings and ordered set insertion to decision_entry and renders the first invalid item.
 fn strings(v: &Value) -> Result<Vec<&str>> {
     let mut ordered = Vec::new();
     let mut seen = BTreeSet::new();
     for value in v.as_array().ok_or("expected a string array")? {
-        let s = value
-            .as_str()
-            .filter(|s| !s.trim().is_empty())
-            .ok_or("expected nonempty string")?;
-        if !seen.insert(s) {
-            return Err(format!("duplicate entry {s}"));
+        use catalog_policy::EntryError;
+        let raw = value.as_str().map(|s| (s, s.trim()));
+        match catalog_policy::decision_entry(raw, |s| seen.insert(s)) {
+            Ok(s) => ordered.push(s),
+            Err(EntryError::Empty) => return Err("expected nonempty string".into()),
+            Err(EntryError::Duplicate(s)) => return Err(format!("duplicate entry {s}")),
         }
-        ordered.push(s);
     }
     Ok(ordered)
 }
 
-// verus-boundary 82f78236bcd62a647a4c1345f41a22fe57f8af62acdbbece944cf8532a6a5e26 JSON and ordered maps feed table_decision, prefer_witness and acquisition_balance. Enumeration, witness construction and rendering remain native.
+// verus-boundary 936dc5b1aa3db70c06417f826f14a1319bc8d6b052281e1a7f92a6326fd7295a Feeds JSON and ordered maps to first_matching, table_decision, prefer_witness and acquisition_balance and renders the choice and witness.
 fn decide(case: &Value, window: &Value, claims: &Value, opportunity: bool) -> Result<Value> {
     let goal = name(case, "goal")?;
     let owner = name(case, "owner")?;
@@ -260,7 +261,7 @@ fn decide(case: &Value, window: &Value, claims: &Value, opportunity: bool) -> Re
             }
         }
         intersection.retain(|a| order.contains(a));
-        let best = order.into_iter().find(|a| allowed.contains_key(a));
+        let best = catalog_policy::first_matching(&order, |a| allowed.contains_key(a)).copied();
         if rows.insert(tuple, best).is_some() {
             return Err("duplicate outcome".into());
         }

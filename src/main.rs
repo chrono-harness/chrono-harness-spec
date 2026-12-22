@@ -217,6 +217,124 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn assessment_cli_checks_originals_time_purpose_and_withdrawal() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let policy_file = root.join("policy.json");
+        let records_file = root.join("records.json");
+        let write = |path: &std::path::Path, doc: &Value| {
+            std::fs::write(path, doc.to_string()).unwrap();
+        };
+        write(&root.join("sources.json"), &json!({"schema":1,"repositories":{}}));
+        let mut policy = json!({
+            "fact":{"object":"unit","revision":"r1","purpose":"reuse","sources":["ci"],"any":[]},
+            "use":{"object":"unit","revision":"r1","purpose":"reuse","sources":[],"any":[["fact"]]}
+        });
+        let mut records = json!({"r1":{"claim":"fact","object":"unit","revision":"r1","purpose":"reuse",
+            "source":"ci","locator":"report","kind":"supports","issued":90,"expires":110,"readable":true}});
+        write(&policy_file, &policy);
+        write(&records_file, &records);
+        let assess = |extra: &[&str]| -> Result<Value, String> {
+            let mut argv = vec!["chrono-spec", "--spec-dir", root.to_str().unwrap(), "assess",
+                "--policy", policy_file.to_str().unwrap(), "--records", records_file.to_str().unwrap()];
+            argv.extend_from_slice(extra);
+            let (value, code) = execute(Cli::try_parse_from(argv).unwrap())?;
+            assert_eq!(code, 0);
+            Ok(serde_json::from_str(&value).unwrap())
+        };
+        let current = assess(&["--claim","use","--purpose","reuse","--at","90"]).unwrap();
+        assert_eq!(current["decision"]["answer"]["complete"], json!([["fact"]]));
+        assert_eq!(current["decision"]["answer"]["reusable"], true);
+        let expired = assess(&["--since","90","--at","110"]).unwrap();
+        let withdrawn = assess(&["--withdraw","r1","--at","100"]).unwrap();
+        for answer in [expired, withdrawn] {
+            assert_eq!(answer["claims"]["use"]["reusable"], false);
+            assert_eq!(answer["claims"]["use"]["missing"], json!([["fact"]]));
+            assert_eq!(answer["changed"], json!(["fact","use"]));
+        }
+        assert_eq!(assess(&["--claim","use","--purpose","publish"]).unwrap_err(), "use: purpose mismatch");
+        assert_eq!(assess(&["--since","101","--at","100"]).unwrap_err(), "comparison starts after evaluation");
+        for source in ["trace", "adoption"] {
+            records["r1"]["source"] = json!(source);
+            write(&records_file, &records);
+            assert_eq!(assess(&["--at","100"]).unwrap_err(), "r1: live authorities require an original");
+        }
+        records["r1"]["source"] = json!("ci");
+        write(&records_file, &records);
+        policy["fact"]["origins"] = json!({"r1":{"source":"trace"}});
+        write(&policy_file, &policy);
+        assert_eq!(assess(&["--at","100"]).unwrap_err(), "duplicate or empty origin r1");
+        policy["fact"]["origins"] = json!({"new":{"source":"other"}});
+        write(&policy_file, &policy);
+        assert_eq!(assess(&["--at","100"]).unwrap_err(), "new: unsupported origin");
+        policy["fact"]["origins"] = json!({"new":{"source":"adoption","issued":90,"expires":110,
+            "request":{"criterion":"unit","tag":"v1.2.3","asset":"spec","received":"no-file",
+                "host_commit":"r1","report":"no-report"}}});
+        write(&policy_file, &policy);
+        let unavailable = assess(&["--at","100","--withdraw","r1"]).unwrap();
+        assert_eq!(unavailable["originals"]["new"]["reason"], "expected fixed condition");
+        assert_eq!(unavailable["claims"]["use"]["reusable"], false);
+        policy["fact"]["any"] = json!([[]]);
+        write(&policy_file, &policy);
+        assert_eq!(assess(&["--at","100"]).unwrap_err(), "empty or invalid supporting path");
+    }
+
+    #[test]
+    fn decision_cli_keeps_receiver_grants_separate_from_caller_tables() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let case_file = root.join("case.json");
+        let window_file = root.join("window.json");
+        let policy_file = root.join("policy.json");
+        let records_file = root.join("records.json");
+        let write = |path: &std::path::Path, doc: &Value| {
+            std::fs::write(path, doc.to_string()).unwrap();
+        };
+        write(&root.join("sources.json"), &json!({"schema":1,"repositories":{}}));
+        let mut table = json!({"goal":"deliver","workload":"pair","owner":"host","closed":true,
+            "domains":{},"actions":{"send":["grant"],"wait":[]},
+            "outcomes":[{"facts":{},"prefer":["send","wait"]}]});
+        let rules = json!({"goal":"deliver","owner":"host","scope":"grant","workload":"pair",
+            "resolution":"one build","risk_limit":1,"risk":{"send":1,"wait":0},
+            "actions":{"send":[],"wait":[]},"rules":[{"when":{},"prefer":["send","wait"]}]});
+        let revision = trace::sha(rules.to_string().as_bytes());
+        write(&window_file, &json!({"status":"comparable","workload":"pair","remaining_ms":1}));
+        write(&policy_file, &json!({"grant":{"object":"deliver","revision":revision,
+            "purpose":"define-scope","sources":["host"],"any":[]}}));
+        write(&records_file, &json!({"ticket":{"claim":"grant","source":"host","object":"deliver",
+            "revision":revision,"purpose":"define-scope","locator":"rules","kind":"supports",
+            "issued":1,"expires":10,"readable":true}}));
+        let decide = |doc: &Value, at: &str| -> Result<Value,String> {
+            write(&case_file, doc);
+            let (output, code) = execute(Cli::try_parse_from(["chrono-spec","--spec-dir",root.to_str().unwrap(),
+                "decide","--case",case_file.to_str().unwrap(),"--window",window_file.to_str().unwrap(),
+                "--policy",policy_file.to_str().unwrap(),"--records",records_file.to_str().unwrap(),"--at",at]).unwrap())?;
+            assert_eq!(code, 0);
+            Ok(serde_json::from_str(&output).unwrap())
+        };
+        assert_eq!(decide(&rules, "9").unwrap()["scope_source"], "receiver-grant");
+        let expired = decide(&rules, "10").unwrap();
+        assert_eq!(expired["decision"], "hold");
+        assert!(expired.get("action").is_none());
+        assert_eq!(decide(&table, "9").unwrap()["action"], "send");
+        let fallback = decide(&table, "10").unwrap();
+        assert_eq!(fallback["scope_source"], "caller-table");
+        assert_eq!(fallback["action"], "wait");
+        assert_eq!(fallback["blocked"]["send"], json!(["grant"]));
+        table["rules"] = Value::Null;
+        assert_eq!(decide(&table, "9").unwrap_err(), "invalid scope");
+        table.as_object_mut().unwrap().remove("rules");
+        for (prefer, error) in [
+            (json!(["wait","wait"]), "duplicate entry wait"),
+            (json!([" "]), "expected nonempty string"),
+            (json!([3]), "expected nonempty string"),
+        ] {
+            table["outcomes"][0]["prefer"] = prefer;
+            assert_eq!(decide(&table, "9").unwrap_err(), error);
+        }
+    }
+
+    #[test]
     fn catalog_cli_projects_only_related_nodes_and_preserves_diagnostics() {
         use catalog_policy::{QueryOutput, query_output};
         let dir = tempfile::tempdir().unwrap();
