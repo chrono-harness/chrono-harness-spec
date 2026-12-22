@@ -303,7 +303,10 @@ fn release_query_selects_one_endpoint_and_keeps_blob_failures() {
     gh.replies.borrow_mut().extend([Ok(vec![]), Ok(vec![])]);
     let history = query(&mut catalogs, &gh, ID, None).unwrap();
     assert_eq!(history["declarations"], doc["deliveries"]);
-    assert_eq!(history["versions"], json!([]));
+    assert_eq!(history["versions"], json!([{
+        "repository":REPO,"tag":TAG,"changes":[],"publication":"unknown",
+        "declarations":doc["deliveries"]
+    }]));
     assert_eq!(gh.calls.borrow()[0][0], "--paginate");
     assert_eq!(query(&mut catalogs, &gh, "pr/missing", None).unwrap_err(),
         "unknown requirement in available catalogs: pr/missing");
