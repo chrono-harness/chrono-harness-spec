@@ -451,6 +451,20 @@ pub fn acquisition_balance(
     }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(valid =>
+    ensures valid == (raw@.len() > 0 && raw@ == trimmed@)
+))]
+pub fn receipt_name(raw: &str, trimmed: &str) -> bool {
+    !raw.is_empty() && raw == trimmed
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(valid =>
+    ensures valid == (object && revision && purpose)
+))]
+pub fn receipt_scope(object: bool, revision: bool, purpose: bool) -> bool {
+    object && revision && purpose
+}
+
 pub enum Observation {
     Support,
     Objection,

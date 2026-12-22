@@ -3,7 +3,8 @@ use crate::catalog::{Result, unique_json};
 use crate::catalog_policy::{
     Observation, Origin, adoption_identity, advance_queue, bound_correction, claim_status,
     covers_graph, fresh_origin, live_trace, missing_premises, observation, origin,
-    original_verdict, path_ready, reassess, reuse_evaluation, same_premises, valid_interval,
+    original_verdict, path_ready, reassess, receipt_name, receipt_scope, reuse_evaluation,
+    same_premises, valid_interval,
 };
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -39,11 +40,11 @@ pub(crate) fn file(path: &Path) -> Result<Value> {
     unique_json(&data).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-// verus-boundary 7742653674dfd0ad667ad298e30f2fa66e45932dbbd02d4a28c20d35f671f02a Reads one mandatory protocol identifier.
+// verus-boundary f090f063d04154db72fe14bcecc6ca2fa8536d125861d63148d60b26f12bfd1f Read a JSON string and pass its original and trimmed forms to receipt_name.
 pub(crate) fn name<'a>(v: &'a Value, field: &str) -> Result<&'a str> {
     v[field]
         .as_str()
-        .filter(|s| !s.is_empty() && s.trim() == *s)
+        .filter(|s| receipt_name(s, s.trim()))
         .ok_or_else(|| format!("invalid {field}"))
 }
 
@@ -77,7 +78,7 @@ struct Claim {
     alternatives: Vec<Vec<String>>,
 }
 
-// verus-boundary d58245d959fc9d2291c63b5e405adb3e5c220cb38c98902a58bea93435e27ddd Decode JSON, look up authorities and scope, then apply valid_interval, observation and bound_correction to the claim maps and diagnostics.
+// verus-boundary 25c7a02afa382cd0e1acdefcb023143d756282ca22e11285fe8fc422127d6750 Bind JSON observations to receipt_scope, valid_interval, observation and bound_correction before updating claim maps.
 fn admit(
     policy: &Value,
     records: &Value,
@@ -126,10 +127,12 @@ fn admit(
         let target = claims.get_mut(claim).unwrap();
         let source = name(record, "source")?;
         let locator = name(record, "locator")?;
-        let mut scope = true;
-        for tag in ["object", "revision", "purpose"] {
-            scope &= name(record, tag)? == rule[tag];
-        }
+        // A mismatch must not hide a malformed later field.
+        let scope = receipt_scope(
+            name(record, "object")? == rule["object"],
+            name(record, "revision")? == rule["revision"],
+            name(record, "purpose")? == rule["purpose"],
+        );
         let issued = record["issued"].as_u64().ok_or("invalid issued time")?;
         let expires = record["expires"].as_u64().ok_or("invalid expiry")?;
         if !valid_interval(issued, expires) {
@@ -159,9 +162,11 @@ fn admit(
                     original["kind"] == "refutes",
                     original["claim"] == claim,
                     original["source"] == source,
-                    ["object", "revision", "purpose"]
-                        .iter()
-                        .all(|s| original[*s] == record[*s]),
+                    receipt_scope(
+                        original["object"] == record["object"],
+                        original["revision"] == record["revision"],
+                        original["purpose"] == record["purpose"],
+                    ),
                     original["issued"].as_u64(),
                     issued,
                 ) {
@@ -545,6 +550,51 @@ mod tests {
             Some("a: empty time interval")
         );
     }
+    #[test]
+    fn receipt_scope_cannot_hide_a_malformed_field_or_clear_another_objection() {
+        let (policy, mut records) = setup();
+        records["bad"] = records["a"].clone();
+        records["bad"]["kind"] = json!("refutes");
+        records["fix"] = records["a"].clone();
+        records["fix"]["kind"] = json!("corrects");
+        records["fix"]["target"] = json!("bad");
+        records["fix"]["issued"] = json!(2);
+        let empty = BTreeSet::new();
+        for field in ["object", "revision", "purpose"] {
+            let mut changed = records.clone();
+            changed["fix"][field] = json!("different");
+            let admitted = admit(&policy, &changed, 3, &empty).unwrap();
+            assert!(admitted["a"].objections.contains("bad"));
+            assert_eq!(
+                admitted["a"].rejected["fix"],
+                "out of scope or unavailable at a"
+            );
+            changed = records.clone();
+            changed["bad"][field] = json!("different");
+            let admitted = admit(&policy, &changed, 3, &empty).unwrap();
+            assert_eq!(admitted["a"].rejected["fix"], "unbound correction");
+            assert_eq!(
+                admitted["a"].rejected["bad"],
+                "out of scope or unavailable at a"
+            );
+        }
+        let valid = admit(&policy, &records, 3, &empty).unwrap();
+        assert_eq!(valid["a"].rejected["bad"], "corrected by fix");
+        records["a"]["object"] = json!("different");
+        records["a"]["purpose"] = Value::Null;
+        assert_eq!(
+            admit(&policy, &records, 3, &empty).err().as_deref(),
+            Some("invalid purpose")
+        );
+        for bad in ["", " one", "one ", "one\t"] {
+            records["a"]["revision"] = json!(bad);
+            assert_eq!(
+                admit(&policy, &records, 3, &empty).err().as_deref(),
+                Some("invalid revision")
+            );
+        }
+    }
+
     #[test]
     fn same_truth_table_preserves_a_fixed_path() {
         assert!(!path_ready(&[]));
