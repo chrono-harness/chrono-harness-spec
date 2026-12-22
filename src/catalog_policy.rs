@@ -702,6 +702,66 @@ pub fn gathered_archive(
     schema && repository && oid && candidate && gathered && base
 }
 
+/// A digest conflict takes precedence over malformed or unsupported JSON.
+#[cfg_attr(verus_keep_ghost, verus_spec(out =>
+    requires matches_digest ==> decode.requires(()),
+    ensures if !matches_digest {
+        out matches Err(e) && e@ == "manifest.json SHA-256 conflicts with gather.json"@
+    } else {
+        (out matches Err(e) && decode.ensures((), Err::<(T, bool, bool), String>(e))) ||
+        exists|value: T, ci: bool, full: bool|
+            #[trigger] decode.ensures((), Ok::<(T, bool, bool), String>((value, ci, full))) &&
+            (if ci || full { out == Ok::<T, String>(value) } else {
+                out matches Err(e) && e@ == "unsupported collection manifest"@
+            })
+    }
+))]
+pub fn collection_manifest<T>(
+    matches_digest: bool,
+    decode: impl FnOnce() -> Result<(T, bool, bool), String>,
+) -> Result<T, String> {
+    if !matches_digest {
+        return Err("manifest.json SHA-256 conflicts with gather.json".to_string());
+    }
+    let (value, ci, full) = decode()?;
+    if !ci && !full {
+        return Err("unsupported collection manifest".to_string());
+    }
+    Ok(value)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(out =>
+    requires forall|p: T| relative == Some((p, false)) ==> mismatch.requires((p,)),
+    ensures match relative {
+        None => out matches Err(e) && e@ == "report not in manifest directory"@,
+        Some((path, bound)) => if bound { out == Ok::<T, String>(path) } else {
+            out matches Err(e) && mismatch.ensures((path,), e)
+        },
+    }
+))]
+pub fn collection_path<T>(
+    relative: Option<(T, bool)>,
+    mismatch: impl FnOnce(T) -> String,
+) -> Result<T, String> {
+    match relative {
+        None => Err("report not in manifest directory".to_string()),
+        Some((path, true)) => Ok(path),
+        Some((path, false)) => Err(mismatch(path)),
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result =>
+    ensures result == (unit_base && unit_head && collect_base && collect_head)
+))]
+pub fn archive_revisions(
+    unit_base: bool,
+    unit_head: bool,
+    collect_base: bool,
+    collect_head: bool,
+) -> bool {
+    unit_base && unit_head && collect_base && collect_head
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(result =>
     ensures result == (unit && production && collection && manifest && runner && judge)
 ))]

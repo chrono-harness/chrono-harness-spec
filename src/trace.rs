@@ -5,8 +5,8 @@ use crate::catalog_policy::{
     terminal_process, trace_source,
 };
 use crate::catalog_policy::{
-    archive_scope, earlier_report, gathered_archive, operation_receipt, producer_attempt,
-    read_member, unique_report,
+    archive_revisions, archive_scope, collection_manifest, collection_path, earlier_report,
+    gathered_archive, operation_receipt, producer_attempt, read_member, unique_report,
 };
 use crate::catalog_policy::{
     producer_identity, run_identity, selected_operation, standalone_failure, standalone_identity,
@@ -158,7 +158,7 @@ fn operations(report: &Value) -> Result<Vec<Value>> {
     Ok(out)
 }
 
-// verus-boundary 379ed38e16082e71b76b563ae534fb53c79ed91c38bf40aafdc3b96f447167ed Read caller-authenticated manifests, paths and digests for gathered_archive, earlier_report and archive_scope and join the selected report.
+// verus-boundary 7324211185fa0152f9ceda46d8df589f0694dd4c62c6bbe3dfa2dfc7ed344a6d Supply decoded JSON, hashes and path components to collection_manifest, collection_path, archive_revisions and archive_scope and join reports.
 fn inspect(opts: &Archive<'_>) -> Result<Value> {
     let read = |name: &str| member(&opts.collection, Path::new(name));
     let gather = unique_json(&read("gather.json")?)?;
@@ -177,15 +177,12 @@ fn inspect(opts: &Archive<'_>) -> Result<Value> {
         );
     }
     let raw = read("manifest.json")?;
-    if g["manifest_sha256"] != sha(&raw) {
-        return Err("manifest.json SHA-256 conflicts with gather.json".into());
-    }
-    let manifest = unique_json(&raw)?;
-    if manifest["schema"] != "chrono-ci-collection/v1"
-        && manifest["schema"] != "chrono-full-collection/v1"
-    {
-        return Err("unsupported collection manifest".into());
-    }
+    let manifest = collection_manifest(g["manifest_sha256"] == sha(&raw), || {
+        let value = unique_json(&raw)?;
+        let ci = value["schema"] == "chrono-ci-collection/v1";
+        let full = value["schema"] == "chrono-full-collection/v1";
+        Ok((value, ci, full))
+    })?;
     let (i, u) = row(&g["units"], &opts.unit, "gather.json#/result/units")?;
     let (j, r) = row(&manifest["reports"], &opts.unit, "manifest.json#/reports")?;
     let mut producer = attempt(u, opts.run, &opts.unit, &r["sha256"])?;
@@ -202,15 +199,13 @@ fn inspect(opts: &Archive<'_>) -> Result<Value> {
         .as_str()
         .and_then(|p| p.strip_suffix("manifest.json"))
         .ok_or("missing manifest path")?;
-    let rel = path
-        .strip_prefix(prefix)
-        .ok_or("report not in manifest directory")?;
-    if !rel.ends_with(&format!(
-        "/{}/{}/{}/check.json",
-        opts.unit, opts.run, producer["attempt"]
-    )) {
-        return Err(format!("wrong unit or run binding at {rel}"));
-    }
+    let rel = collection_path(
+        path.strip_prefix(prefix).map(|rel| {
+            let suffix = format!("/{}/{}/{}/check.json", opts.unit, opts.run, producer["attempt"]);
+            (rel, rel.ends_with(&suffix))
+        }),
+        |rel| format!("wrong unit or run binding at {rel}"),
+    )?;
     let original = std::fs::read(&opts.original).map_err(|e| {
         format!(
             "{}: {e}, retrieve original for attempt {}",
@@ -228,10 +223,13 @@ fn inspect(opts: &Archive<'_>) -> Result<Value> {
     }
     let unit = unique_json(&original)?;
     let aggregate = unique_json(&read("check.json")?)?;
-    for report in [&unit, &aggregate] {
-        if report["candidate"] != g["candidate"] || report["base"] != g["base"] {
-            return Err("check.json: base or candidate mismatch".into());
-        }
+    if !archive_revisions(
+        unit["base"] == g["base"],
+        unit["candidate"] == g["candidate"],
+        aggregate["base"] == g["base"],
+        aggregate["candidate"] == g["candidate"],
+    ) {
+        return Err("check.json: base or candidate mismatch".into());
     }
     if !archive_scope(
         unit["execution_scope"]["unit"] == opts.unit,
@@ -244,11 +242,7 @@ fn inspect(opts: &Archive<'_>) -> Result<Value> {
         return Err("check.json: unit, scope or tool identity mismatch".into());
     }
     let input = &unit["effective_inputs"]["identity"];
-    if opts
-        .input
-        .as_ref()
-        .is_some_and(|expected| input != expected)
-    {
+    if !trace_input(opts.input.is_some(), opts.input.is_some_and(|v| input == v), false) {
         return Err("wrong effective_inputs.identity: obtain matching input snapshot".into());
     }
     result["input"] = json!({"identity":input,"complete":unit["effective_inputs"]["completeness_proven"],"context":unit["request"]["context"],"request":unit["request"]["request_id"]});
@@ -539,6 +533,100 @@ fn selected(op: &Value, opts: &Options, unit_match: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn archive_inspection_binds_both_reports_before_exposing_operations() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("collection");
+        let original = temp.path().join("original.json");
+        let copy = root.join("downloads/x/4/1/check.json");
+        std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
+        let candidate = "a".repeat(40);
+        let base = "b".repeat(40);
+        let opts = Archive {
+            repository: "org/repo",
+            candidate: &candidate,
+            run: 4,
+            collection_attempt: 2,
+            unit: "x",
+            collection: &root,
+            original: &original,
+            input: Some("snapshot"),
+        };
+        let unit = json!({
+            "candidate":candidate,"base":base,"execution_scope":{"kind":"unit","unit":"x"},
+            "runner":{"sha256":"r"},"judge_sha256":"j",
+            "effective_inputs":{"identity":"snapshot","completeness_proven":true},
+            "tests":{"executed":[{"operation":"verify","status":"failed",
+                "receipt":{"operation":"verify","process":{"exit_code":7}}}]}
+        });
+        let aggregate = json!({"candidate":candidate,"base":base,"status":"failed",
+            "execution_scope":{"kind":"collect","manifest":"bundle/manifest.json"}});
+        let manifest = json!({"schema":"chrono-ci-collection/v1","reports":[{"unit":"y"},
+            {"unit":"x","path":"bundle/downloads/x/4/1/check.json","runner_sha256":"r","judge_sha256":"j"}]});
+        let write = |unit: &Value, aggregate: &Value, mut manifest: Value| {
+            let bytes = serde_json::to_vec(unit).unwrap();
+            let digest = sha(&bytes);
+            std::fs::write(&original, &bytes).unwrap();
+            std::fs::write(&copy, &bytes).unwrap();
+            std::fs::write(root.join("check.json"), aggregate.to_string()).unwrap();
+            manifest["reports"][1]["sha256"] = json!(digest);
+            let raw = serde_json::to_vec(&manifest).unwrap();
+            let gather = json!({"schema":"chrono-ci-gather/v1","repository":"org/repo",
+                "result":{"candidate":candidate,"base":base,"status":"gathered-unjudged",
+                    "manifest_path":"bundle/manifest.json","manifest_sha256":sha(&raw),
+                    "units":[{"unit":"x","attempt":1,"run":4,"latest_job_attempt":2,
+                        "artifact":"chrono-unit-x-4-1","report_sha256":digest}]}});
+            std::fs::write(root.join("manifest.json"), raw).unwrap();
+            std::fs::write(root.join("gather.json"), gather.to_string()).unwrap();
+        };
+        for schema in ["chrono-ci-collection/v1", "chrono-full-collection/v1"] {
+            let mut m = manifest.clone();
+            m["schema"] = json!(schema);
+            write(&unit, &aggregate, m);
+            let result = inspect(&opts).unwrap();
+            assert_eq!(result["state"], "equal");
+            assert_eq!(result["producer"]["reused"], true);
+            assert_eq!(result["producer"]["from_earlier_attempt"], true);
+            assert_eq!(result["sources"]["report"], "manifest.json#/reports/1");
+            assert_eq!(result["operations"][0]["process_exit"], 7);
+            assert_eq!(result["judgment"]["aggregate_status"], "failed");
+        }
+        assert!(inspect(&Archive { input: None, ..opts }).is_ok());
+        assert_eq!(
+            inspect(&Archive { input: Some("other"), ..opts }).unwrap_err(),
+            "wrong effective_inputs.identity: obtain matching input snapshot"
+        );
+        std::fs::write(&copy, b"other").unwrap();
+        std::fs::remove_file(root.join("check.json")).unwrap();
+        let conflict = inspect(&opts).unwrap();
+        assert_eq!(conflict["state"], "conflict");
+        assert_eq!(conflict["comparison"]["first_difference"], 0);
+        assert!(conflict.get("operations").is_none());
+        std::fs::write(root.join("manifest.json"), b"{").unwrap();
+        assert_eq!(inspect(&opts).unwrap_err(), "manifest.json SHA-256 conflicts with gather.json");
+        for key in ["base", "candidate"] {
+            for change_unit in [true, false] {
+                let (mut u, mut a) = (unit.clone(), aggregate.clone());
+                let changed = if change_unit { &mut u } else { &mut a };
+                changed[key] = json!("c".repeat(40));
+                write(&u, &a, manifest.clone());
+                assert_eq!(inspect(&opts).unwrap_err(), "check.json: base or candidate mismatch");
+            }
+        }
+        for (ptr, value, expected) in [
+            ("/schema", "unsupported", "unsupported collection manifest"),
+            ("/reports/1/path", "other/downloads/x/4/1/check.json", "report not in manifest directory"),
+            ("/reports/1/path", "bundle/downloads/x/4/2/check.json", "wrong unit or run binding at downloads/x/4/2/check.json"),
+            ("/reports/1/runner_sha256", "j", "check.json: unit, scope or tool identity mismatch"),
+            ("/reports/1/judge_sha256", "r", "check.json: unit, scope or tool identity mismatch"),
+        ] {
+            let mut m = manifest.clone();
+            *m.pointer_mut(ptr).unwrap() = json!(value);
+            write(&unit, &aggregate, m);
+            assert_eq!(inspect(&opts).unwrap_err(), expected);
+        }
+    }
 
     #[test]
     fn archive_member_checks_the_resolved_path_before_reading() {
