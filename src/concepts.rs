@@ -39,14 +39,12 @@ fn fetch_snapshot(host: &dyn Host, repo: &str, commit: &str) -> Result<()> {
     Ok(())
 }
 
-// verus-boundary 3e6b0860977e0bfc3944c595547266772918229cca71f37df52a7277c3a56af8 Runs the selected fixed command with the indexed locale and decodes its embedded trace.
+// verus-boundary dfdc7bde2e2e9d02f3bbcbb4d251d701fb7a250f87c2e87fc8120f65a1479e1c Supplies provider_reader with the registered names and transports the indexed locale and embedded trace.
 fn provider_trace(host: &dyn Host, language: &str, separate_reader: bool) -> Result<Value> {
     let locale = format!("CHRONO_INSTRUCTIONS_LOCALE={language}");
-    let reader = if separate_reader {
-        crate::catalog::PROVIDER_READER
-    } else {
-        "chrono-instructions"
-    };
+    let reader = crate::catalog_policy::provider_reader(
+        separate_reader, crate::catalog::PROVIDER_READER, "chrono-instructions",
+    );
     let trace = host.call(
         "env",
         &[
@@ -161,7 +159,7 @@ fn provider_graph(
 
 pub(crate) struct Local<'a>(pub(crate) &'a Path);
 impl Host for Local<'_> {
-    // verus-boundary 41ed1a312b63c5b0e71ca8051b71157e8cc580b56142fcfe3bae0907fbe3a028 Invokes registered programs and transports request bytes, exit status and diagnostics.
+    // verus-boundary 21eb6036eb146282daef16bb0932b0d5f9d89bac7f9d9e86a3ab391c9ef5fb69 Launches the registered child and waits after writing stdin. Supplies write, wait and exit results to host_response.
     fn call(&self, tool: &str, args: &[&str], input: Option<&Value>) -> Result<Vec<u8>> {
         let mut process = Command::new(tool);
         process
@@ -182,17 +180,17 @@ impl Host for Local<'_> {
                 .unwrap()
                 .write_all(data.to_string().as_bytes())
         });
-        let out = child
-            .wait_with_output()
-            .map_err(|e| format!("{tool}: {e}"))?;
-        if !out.status.success() {
-            return Err(format!(
+        let waited = child.wait_with_output()
+            .map(|out| (out.status.success(), out))
+            .map_err(|e| format!("{tool}: {e}"));
+        let written = write.unwrap_or(Ok(())).map_err(|e| format!("{tool}: {e}"));
+        let out = crate::catalog_policy::host_response(written, waited, |out| {
+            format!(
                 "{tool}: {}: {}",
                 out.status,
                 String::from_utf8_lossy(&out.stderr).trim()
-            ));
-        }
-        write.transpose().map_err(|e| format!("{tool}: {e}"))?;
+            )
+        })?;
         Ok(out.stdout)
     }
 }
@@ -436,9 +434,9 @@ pub(crate) fn label(value: &Value) -> String {
 }
 
 impl Snapshot {
-    // verus-boundary 414751ee255f429221982d09654e8f6539fc92cf9b6c4b164fab99f8a2f6e315 Indexes the supplied operation records and renders the certified prefix and closed witnesses with their source locators.
+    // verus-boundary 2c93836930b5d142da2046cb0f31685112ad18b46428070bd881fef30b11e436 Maps waits and native indices to consume_predecessor, valid_order, first_matching and valid_cycle. Passes counts to plan_state before emitting results.
     fn plan(&self) -> Result<Value> {
-        use crate::catalog_policy::{consume_predecessor, valid_cycle, valid_order};
+        use crate::catalog_policy::{consume_predecessor, first_matching, plan_state, valid_cycle, valid_order};
         let names: Vec<_> = self
             .nodes
             .iter()
@@ -499,9 +497,7 @@ impl Snapshot {
             let mut at = start;
             while !seen[at] {
                 seen[at] = true;
-                let &edge = waits[at]
-                    .iter()
-                    .find(|&&e| pos[edges[e].1] == n)
+                let &edge = first_matching(&waits[at], |&e| pos[edges[e].1] == n)
                     .ok_or("unexplained blocked operation")?;
                 blocked.push(&reasons[edge]);
                 path.push(edge);
@@ -515,8 +511,10 @@ impl Snapshot {
                 cycles.push(witness.iter().map(|&i| &reasons[i]).collect::<Vec<_>>());
             }
         }
+        let status = plan_state(n, order.len(), blocked.len(), cycles.len())
+            .ok_or("incomplete plan or missing cycle witness")?;
         Ok(
-            json!({"schema":"chrono-plan/v1","status":if blocked.is_empty(){"ready"}else{"blocked"},
+            json!({"schema":"chrono-plan/v1","status":status,
                    "order":order,"blocked":blocked,"cycles":cycles,"waits":reasons}),
         )
     }
@@ -621,7 +619,7 @@ impl Snapshot {
         Ok(())
     }
 
-    // verus-boundary 9e1f44e63be6874699c33bfce889cfafd5b7b775e5dc7e2ff93ae5e9136b3b28 Resolves scoped selectors against fixed node keys and renders results of the verified reachability checks.
+    // verus-boundary fbbb460357a17c1dd8b62a02570ca1ed680f23035df3a8410155dd617b0eae86 Resolves native keys, indexes oriented edges and renders only the results certified by reach.
     fn select(mut self, opts: &Options) -> Result<Value> {
         let resolve = |id: &String| {
             self.requirements
@@ -709,13 +707,7 @@ impl Snapshot {
             for (i, &(a, _)) in arcs.iter().enumerate() {
                 adj[a].push(i);
             }
-            let (depth, parent_edge) =
-                crate::catalog_policy::reach(root, &adj, &arcs).ok_or("invalid adjacency index")?;
-            if !crate::catalog_policy::parents_valid(root, &arcs, &depth, &parent_edge)
-                || !crate::catalog_policy::closed_set(&arcs, &depth)
-            {
-                return Err("incomplete traversal or invalid predecessor".into());
-            }
+            let (depth, parent_edge) = crate::catalog_policy::reach(root, &adj, &arcs)?;
             for (i, name) in names.iter().enumerate() {
                 if depth[i] < n {
                     let parent = (i != root).then(|| names[arcs[parent_edge[i]].0].clone());
@@ -923,7 +915,7 @@ fn require_complete(snapshot: &Snapshot) -> Result<()> {
     Err(format!("incomplete bindings:\n{}", errors.join("\n")))
 }
 
-// verus-boundary 9b4b4ab66fe8e921924ff8fb44963eeb9997fdb6791db6966d317c8f6218ca39 Projects incoming graph paths and diagnostics for contracts supplied by the fixed hosts.
+// verus-boundary 6113b01eb28a4b721675fb7ec900f9fab497eb96ebc7dfffb52fcd0a857afd31 Builds incoming views of pinned conditions and uses first_matching on native registration gaps.
 pub(crate) fn trace_catalog(catalogs: &mut Catalogs<'_>, requested: Option<&str>) -> Result<Value> {
     let mut snapshot = registered(catalogs, None)?;
     if let Some(id) = requested {
@@ -946,11 +938,9 @@ pub(crate) fn trace_catalog(catalogs: &mut Catalogs<'_>, requested: Option<&str>
             fragment: vec![],
         })?;
         let gaps = graph.as_object_mut().unwrap().remove("gaps").unwrap();
-        let incomplete = gaps
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|g| g["criterion"] == id);
+        let incomplete = crate::catalog_policy::first_matching(
+            gaps.as_array().unwrap(), |g| g["criterion"] == id,
+        ).is_some();
         entries.push(
             json!({"criterion":id,"contracts":contracts,"incomplete":incomplete,"consumers":graph}),
         );
@@ -978,8 +968,9 @@ pub fn plan(paths: &[PathBuf]) -> Result<Value> {
     snapshot.plan()
 }
 
-// verus-boundary 4f483437163554d6a98cc54b539375e485b6dce65a03a1f8f2a2bd06b2497d8b Selects the request endpoints of a standalone check or the top-level endpoints of a collection.
+// verus-boundary 8bf01ff65b49daac79811b887e17dfc839f52de2a825267075b18ddd7bc727ac Supplies decoded request or collection fields to plan_endpoints and invokes the selected host.
 pub fn host_plan(
+    host: &dyn Host,
     base: Option<&str>,
     candidate: Option<&str>,
     path: Option<&Path>,
@@ -991,22 +982,20 @@ pub fn host_plan(
                 .and_then(|b| unique_json(&b))
         })
         .transpose()?;
-    let (base, candidate) = match (base, candidate, &report) {
-        (Some(a), Some(b), None) => (a, b),
-        (None, None, Some(r)) => {
+    let (base, candidate) = crate::catalog_policy::plan_endpoints(
+        base, candidate, report.as_ref(), |r| {
             let owner = if r["schema"] == "chrono-check-report/v1" {
                 &r["request"]
             } else {
                 r
             };
-            (field(owner, "base")?, field(owner, "candidate")?)
-        }
-        _ => return Err("expected a report or both commits".into()),
-    };
-    inspect_plan(&Local(Path::new(".")), base, candidate, report.as_ref())
+            Ok((field(owner, "base")?, field(owner, "candidate")?))
+        },
+    )?;
+    inspect_plan(host, base, candidate, report.as_ref())
 }
 
-// verus-boundary b4ea7497057cc0fa25ee408d01f06ed773532f261af74268d3ca8d1fab69dd92 Decode reports, compare Git bytes and project receipt maps into report_bound, plan_config, plan_row, valid_order and compared_plan.
+// verus-boundary 45f0e433e60aaa488c6d23e666d5769d2c12ed52f1e6830feeca5b99f179311e Decode report and Git bytes for first_matching, report_bound, plan_config, plan_row, valid_order and compared_plan.
 fn inspect_plan(
     host: &dyn Host,
     base: &str,
@@ -1034,9 +1023,8 @@ fn inspect_plan(
             return Err(format!("inconsistent FILEMAP {k}"));
         }
     }
-    let blocked = list(&selection, "findings")?
-        .iter()
-        .any(|f| f["level"] == "error");
+    let blocked = policy::first_matching(list(&selection, "findings")?, |f| f["level"] == "error")
+        .is_some();
     let mut answer = json!({"schema":"chrono-plan/v1","base":base,"candidate":candidate,
         "status":if blocked{"blocked"}else{"predicted"},"selection":selection});
     let Some(report) = report else {
@@ -1264,6 +1252,16 @@ mod tests {
         let answer = check(&report).unwrap();
         assert_eq!(answer["status"], "matched");
         assert_eq!(answer["execution_status"], "failed");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("check.json");
+        std::fs::write(&path, report.to_string()).unwrap();
+        assert_eq!(host_plan(&PlanHost, None, None, Some(&path)).unwrap(), answer);
+        for args in [(Some(REV), None), (Some(REV), Some(REV)), (None, Some(REV))] {
+            assert_eq!(host_plan(&PlanHost, args.0, args.1, Some(&path)).unwrap_err(),
+                "expected a report or both commits");
+        }
+        std::fs::write(&path, r#"{"schema":"chrono-check-report/v1","request":{}}"#).unwrap();
+        assert!(host_plan(&PlanHost, None, None, Some(&path)).unwrap_err().contains("base"));
         for pointer in [
             "/response/request_id",
             "/request/base",
@@ -1336,6 +1334,20 @@ mod tests {
         let result = inspect(&report).unwrap();
         assert_eq!(result["status"], "matched");
         assert_eq!(result["execution_status"], "warn");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("check.json");
+        let mut collection = report.clone();
+        collection["base"] = json!(REV);
+        collection["candidate"] = json!(REV);
+        std::fs::write(&path, collection.to_string()).unwrap();
+        assert_eq!(host_plan(&PlanHost, None, None, Some(&path)).unwrap(), result);
+        let base = "d".repeat(40);
+        let prediction = host_plan(&PlanHost, Some(&base), Some(REV), None).unwrap();
+        assert_eq!(prediction["status"], "predicted");
+        assert_eq!(prediction["base"], base);
+        assert_eq!(prediction["candidate"], REV);
+        assert_eq!(host_plan(&PlanHost, Some(REV), None, None).unwrap_err(),
+            "expected a report or both commits");
         let mut duplicate = report.clone();
         duplicate["tests"]["executed"] = json!([run("read"), run("read")]);
         assert_eq!(
@@ -1426,13 +1438,54 @@ mod tests {
     }
     #[test]
     fn a_path_must_be_rooted_and_no_reachable_node_can_be_missing() {
-        use crate::catalog_policy::{closed_set, parents_valid};
+        use crate::catalog_policy::{closed_set, parents_valid, reach};
         let arcs = [(0, 1), (1, 2), (2, 1)];
         assert!(parents_valid(0, &arcs, &[0, 1, 2], &[3, 0, 1]));
         assert!(!parents_valid(0, &arcs, &[0, 1, 2], &[3, 2, 1]));
         assert!(!parents_valid(0, &arcs, &[0, 1, 2], &[3, 0, 3]));
         assert!(closed_set(&arcs, &[0, 1, 2]));
         assert!(!closed_set(&arcs, &[0, 1, 3]));
+        let graph = [vec![0], vec![1], vec![2], vec![]];
+        assert_eq!(reach(0, &graph, &arcs).unwrap(), (vec![0,1,2,4], vec![3,0,1,3]));
+        assert_eq!(reach(3, &graph, &arcs).unwrap(), (vec![4,4,4,0], vec![3;4]));
+        assert_eq!(reach(4, &graph, &arcs).unwrap_err(), "invalid adjacency index");
+        let mut broken = graph;
+        broken[1].clear();
+        assert_eq!(reach(0, &broken, &arcs).unwrap_err(),
+            "incomplete traversal or invalid predecessor");
+        for edge in [0, 3] {
+            broken[1] = vec![edge];
+            assert_eq!(reach(0, &broken, &arcs).unwrap_err(), "invalid adjacency index");
+        }
+    }
+
+    #[test]
+    fn plan_requires_accounted_operations_and_actual_cycles() {
+        use crate::catalog_policy::plan_state;
+        assert_eq!(plan_state(2, 2, 0, 0), Some("ready"));
+        assert_eq!(plan_state(3, 1, 2, 1), Some("blocked"));
+        for (total, ordered, blocked, cycles) in [
+            (2, 1, 0, 0), (2, 3, 0, 0), (2, 1, 1, 0),
+            (2, 1, 1, 2), (2, 2, 0, 1), (usize::MAX, 1, usize::MAX, 1),
+        ] {
+            assert_eq!(plan_state(total, ordered, blocked, cycles), None);
+        }
+        let plan = ops(&[(0,1), (1,0), (2,2), (3,2), (3,0)]).plan().unwrap();
+        assert_eq!(plan["status"], "blocked");
+        assert_eq!(plan["order"].as_array().unwrap().len(), 1);
+        assert_eq!(plan["blocked"].as_array().unwrap().len(), 4);
+        assert_eq!(plan["cycles"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn host_response_preserves_wait_and_exit_errors_before_write_errors() {
+        use crate::catalog_policy::host_response;
+        for write in [Ok(()), Err("write")] {
+            let output = host_response(write, Ok((true, 7)), |_| panic!());
+            assert_eq!(output, write.map(|_| 7));
+            assert_eq!(host_response(write, Err("wait"), |_: u8| panic!()), Err("wait"));
+            assert_eq!(host_response(write, Ok((false, "stderr")), |err| err), Err("stderr"));
+        }
     }
     fn ops(pairs: &[(usize, usize)]) -> Snapshot {
         let mut v = doc();
