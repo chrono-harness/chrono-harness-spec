@@ -583,6 +583,47 @@ impl<'a> Catalogs<'a> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn catalog_batch_joins_all_readers_and_keeps_the_first_error_in_source_order() {
+        use serde_json::json;
+        use std::sync::Mutex;
+        struct Reader {
+            panic_on: String,
+            reads: Mutex<Vec<String>>,
+        }
+        impl FixedCatalogReader for Reader {
+            fn read(&self, repo: &str, _: &str, _: Option<&Path>) -> Result<Vec<u8>> {
+                self.reads.lock().unwrap().push(repo.to_string());
+                if repo == self.panic_on {
+                    panic!("reader failure");
+                }
+                Err(format!("read failed for {repo}"))
+            }
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path();
+        let a = format!("{PREFIX}a");
+        let b = format!("{PREFIX}b");
+        let sha = "a".repeat(40);
+        let index = json!({"schema":1,"repositories":{(b.clone()):sha,(a.clone()):sha}});
+        let entry = json!({"schema":2,"repository":MAIN,"requirements":[],"deliveries":[]});
+        std::fs::write(folder.join("sources.json"), index.to_string()).unwrap();
+        std::fs::write(folder.join("catalog.json"), entry.to_string()).unwrap();
+        for (panic_on, expected) in [
+            (b.clone(), format!("read failed for {a}")),
+            (a.clone(), "catalog reader terminated".to_string()),
+        ] {
+            let reader = Reader { panic_on, reads: Mutex::default() };
+            let mut catalogs = Catalogs::open(folder, None, &[], &reader).unwrap();
+            assert_eq!(catalogs.repositories(), [MAIN, &a, &b]);
+            assert_eq!(catalogs.load_all().unwrap_err(), expected);
+            assert!(catalogs.loaded.is_empty());
+            let mut reads = reader.reads.into_inner().unwrap();
+            reads.sort();
+            assert_eq!(reads, [a.clone(), b.clone()]);
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn catalog_source_preserves_launch_exit_and_success_results() {
