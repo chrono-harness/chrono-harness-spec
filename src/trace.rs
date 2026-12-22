@@ -9,8 +9,9 @@ use crate::catalog_policy::{
     gathered_archive, operation_receipt, producer_attempt, read_member, unique_report,
 };
 use crate::catalog_policy::{
-    producer_identity, run_identity, selected_operation, standalone_failure, standalone_identity,
-    trace_input, without_operation,
+    first_matching, producer_identity, resolved_trace, run_identity, selected_operation,
+    standalone_failure, standalone_identity, trace_candidate, trace_direction, trace_input,
+    without_operation,
 };
 use crate::concepts;
 use serde_json::{Value, json};
@@ -255,8 +256,8 @@ fn inspect(opts: &Archive<'_>) -> Result<Value> {
     Ok(result)
 }
 
-// verus-boundary a33e1b9b924bb353f7367720fecee71c97337dd862b204978f5c9494fe6a9bd6 Transports CLI selectors and archive or CI records into registered observations, using trace_registered for unique binding.
-pub fn query(catalogs: &mut Catalogs<'_>, opts: &Options) -> Result<Value> {
+// verus-boundary f18ef82688c1ef49c99adee97e77a4f8a479e830ec300bc5cfa8781989bf52cf Supplies parsed records to first_matching and trace_registered, dispatches archive or live requests and serializes trace_direction and observations.
+pub fn query(catalogs: &mut Catalogs<'_>, opts: &Options, host: &dyn concepts::Host) -> Result<Value> {
     let mut graph = concepts::trace_catalog(catalogs, opts.criterion.as_deref())?;
     let trace = if let Some(collection) = &opts.collection {
         let archive = Archive {
@@ -271,10 +272,10 @@ pub fn query(catalogs: &mut Catalogs<'_>, opts: &Options) -> Result<Value> {
         };
         inspect(&archive).unwrap_or_else(|reason| json!({"state":"unverified","reason":reason}))
     } else {
-        let independent = graph["entries"].as_array().unwrap().iter().any(|e| {
+        let independent = first_matching(graph["entries"].as_array().unwrap(), |e| {
             e["contracts"][0]["contract"] == "report-bytes/v1" && e["incomplete"] == false
-        });
-        live(&concepts::Local(Path::new(".")), opts, independent)?
+        }).is_some();
+        live(host, opts, independent)?
     };
     let mut selected = json!("unknown");
     for item in graph["entries"].as_array_mut().unwrap() {
@@ -293,7 +294,7 @@ pub fn query(catalogs: &mut Catalogs<'_>, opts: &Options) -> Result<Value> {
     }
     Ok(
         json!({"schema":"chrono-trace/v1","criterion":opts.criterion,"run":opts.run,"candidate":opts.candidate.as_deref().or_else(||trace["judgment"]["candidate"].as_str()),"repository":opts.repository,"unit":opts.unit,
-        "direction":if opts.input.is_some(){"input-to-condition"}else if opts.failure_id.is_some(){"failure-to-condition"}else if opts.criterion.is_some(){"condition-to-input"}else{"run-to-condition"},
+        "direction":trace_direction(opts.input.is_some(), opts.failure_id.is_some(), opts.criterion.is_some()),
         "trace":trace,"catalog":graph,"criterion_verdict":selected}),
     )
 }
@@ -381,7 +382,7 @@ fn assess(contract: &str, trace: &Value) -> Value {
     json!({"state":"observed","sources":sources,"scope":"only the linked records, not universal acceptance or inferred reads"})
 }
 
-// verus-boundary ac0ad3074bcd2584d698219c0dbbc41b5e044ae27cd53fd5151afb8d33027b60 Encode the native CI request and supply typed run, producer and standalone fields plus failure pointers to the verified filters.
+// verus-boundary 1382788f9ea5d75979c79ac6b9fb8d72e1355824cb2ecacee1332b2558489730 Reads native CI response fields for run_identity, resolved_trace, trace_candidate and producer filters, retaining original diagnostics.
 fn live(host: &dyn concepts::Host, opts: &Options, independent: bool) -> Result<Value> {
     let mut request =
         json!({"repository":opts.repository,"run_id":opts.run,"attempt":opts.collection_attempt});
@@ -406,18 +407,13 @@ fn live(host: &dyn concepts::Host, opts: &Options, independent: bool) -> Result<
     ) {
         return Err("wrong run or producer response".into());
     }
-    match result["status"].as_str() {
-        Some("transport" | "conflict" | "missing") => return Ok(result),
-        Some("resolved") => (),
-        _ => return Err("unsupported CI trace state".into()),
+    if !resolved_trace(result["status"].as_str().unwrap_or_default())? {
+        return Ok(result);
     }
-    let candidate = result["judgment"]["candidate"]
-        .as_str()
-        .filter(|v| valid_oid(v))
-        .ok_or("missing candidate identity")?;
-    if opts.candidate.as_deref().is_some_and(|c| c != candidate) {
-        return Err("wrong candidate".into());
-    }
+    trace_candidate(
+        result["judgment"]["candidate"].as_str().filter(|v| valid_oid(v)),
+        opts.candidate.as_deref(),
+    )?;
     if let Some(native) = result.get("standalone").filter(|v| !v.is_null()) {
         if !standalone_identity(
             native["attempt"] == opts.collection_attempt,
@@ -663,6 +659,74 @@ mod tests {
             assert_eq!(read("inside/check.json").unwrap(), b"observed");
         }
     }
+    #[test]
+    fn trace_query_keeps_aggregate_findings_separate_from_named_operations() {
+        struct Reader;
+        impl crate::catalog::FixedCatalogReader for Reader {
+            fn read(&self, _: &str, _: &str, _: Option<&Path>) -> Result<Vec<u8>> {
+                panic!("unexpected remote catalog")
+            }
+        }
+        struct Host(Value, Value);
+        impl concepts::Host for Host {
+            fn call(&self, tool: &str, args: &[&str], input: Option<&Value>) -> Result<Vec<u8>> {
+                assert_eq!(tool, "chrono-ci");
+                assert_eq!(args, ["trace-run-v1"]);
+                assert_eq!(input, Some(&self.0));
+                Ok(self.1.to_string().into_bytes())
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let spec = dir.path().join("spec");
+        std::fs::create_dir(&spec).unwrap();
+        let doc = json!({"schema":2,"repository":crate::catalog::MAIN,
+            "requirements":[{"id":"main/collect","title":"Collect reports","behavior":"Preserve originals",
+                "acceptance":["Show status"],"requires":[]}],"deliveries":[]});
+        let criterion = format!("main/collect@{}:criterion:{}", concepts::label(&doc),
+            concepts::label(&doc["requirements"][0]["acceptance"][0]));
+        std::fs::write(spec.join("sources.json"), r#"{"schema":1,"repositories":{}}"#).unwrap();
+        std::fs::write(spec.join("catalog.json"), doc.to_string()).unwrap();
+        let mut catalogs = Catalogs::open(&spec, None, &[], &Reader).unwrap();
+        let rev = "c".repeat(40);
+        let mut options: Options = serde_json::from_value(json!({
+            "repository":"o/r","run":12,"collection_attempt":2,"job_id":231
+        })).unwrap();
+        let mut host = Host(
+            json!({"repository":"o/r","run_id":12,"attempt":2,"job_id":231}),
+            json!({"schema":"chrono-ci-trace/v1","repository":"o/r","run_id":12,"attempt":2,
+                "status":"resolved","judgment":{"candidate":rev,"findings":[{"code":"E_RECEIPT"}]},
+                "units":[{"unit":"a","attempt":1,"job_id":231,"operations":[
+                    {"operation":"read","status":"passed"},
+                    {"operation":"write","status":"failed","process":{"declared_stdin_sha256":"s"}}]}]}),
+        );
+        let run = query(&mut catalogs, &options, &host).unwrap();
+        assert_eq!(run["direction"], "run-to-condition");
+        assert_eq!(run["candidate"], rev);
+        options.criterion = Some(criterion.clone());
+        let view = query(&mut catalogs, &options, &host).unwrap();
+        assert_eq!(view["direction"], "condition-to-input");
+        assert_eq!(view["catalog"]["entries"][0]["criterion"], criterion);
+        assert_eq!(view["catalog"]["entries"][0]["observation"]["state"], "unknown");
+        assert_eq!(view["criterion_verdict"], "unknown");
+        options.failure_id = Some("E_RECEIPT".into());
+        host.0["failure_id"] = json!("E_RECEIPT");
+        let finding = query(&mut catalogs, &options, &host).unwrap();
+        assert_eq!(finding["direction"], "failure-to-condition");
+        assert_eq!(finding["trace"]["judgment"], host.1["judgment"]);
+        assert_eq!(finding["trace"]["units"][0]["operations"], json!([]));
+        options.failure_id = Some("write".into());
+        host.0["failure_id"] = json!("write");
+        options.input = Some("s".into());
+        let failed = query(&mut catalogs, &options, &host).unwrap();
+        assert_eq!(failed["direction"], "input-to-condition");
+        assert_eq!(failed["trace"]["units"][0]["operations"], json!([host.1["units"][0]["operations"][1]]));
+        options.input = Some("other".into());
+        assert_eq!(query(&mut catalogs, &options, &host).unwrap()["trace"]["status"], "missing");
+        options.criterion = Some("main/collect".into());
+        assert_eq!(query(&mut catalogs, &options, &host).unwrap_err(),
+            "expected an exact pinned criterion: main/collect");
+    }
+
     struct Ci(Value);
     impl concepts::Host for Ci {
         fn call(&self, tool: &str, args: &[&str], input: Option<&Value>) -> Result<Vec<u8>> {
@@ -720,6 +784,20 @@ mod tests {
         );
         opts.candidate = Some("e".repeat(40));
         assert!(live(&host, &opts, true).unwrap_err().contains("candidate"));
+        let mut incomplete = Ci(host.0.clone());
+        incomplete.0["judgment"] = Value::Null;
+        incomplete.0["diagnostics"] = json!(["original report unavailable"]);
+        assert_eq!(live(&incomplete, &opts, true).unwrap_err(), "missing candidate identity");
+        for status in ["transport", "conflict", "missing"] {
+            incomplete.0["status"] = json!(status);
+            assert_eq!(live(&incomplete, &opts, true).unwrap(), incomplete.0);
+        }
+        for status in [Value::Null, json!("pass")] {
+            incomplete.0["status"] = status;
+            assert_eq!(live(&incomplete, &opts, true).unwrap_err(), "unsupported CI trace state");
+        }
+        opts.candidate = Some("c".repeat(40));
+        assert_eq!(live(&host, &opts, true).unwrap(), via_unit);
         opts.candidate = None;
         host.0["units"][0]["unit"] = json!("other");
         assert!(live(&host, &opts, true).unwrap_err().contains("producer"));
