@@ -138,42 +138,55 @@ fn fixed_command(repo: &str, commit: &str, checkout: Option<&Path>) -> Command {
     }
 }
 impl FixedCatalogReader for GitCatalogReader {
-    // verus-boundary 2d06756a93118cce1264b81c2a90fbfca89a65ec7a591b5cb0b1755e1aab68a6 Runs the selected command, keeping stdout on success and binding the exit error and stderr to its repository and commit.
+    // verus-boundary a70e5b93fe492d79f90db45d470f3161bead623ff58cc272dd2cf5b39cf0ebc7 Passes the native Command output method to read_fixed_command for this checkout or remote source.
     fn read(&self, repo: &str, commit: &str, checkout: Option<&Path>) -> Result<Vec<u8>> {
-        let origin = format!("{repo}@{commit}:spec/catalog.json");
-        let mut command = fixed_command(repo, commit, checkout);
-        let out = command.output().map_err(|e| format!("{origin}: {e}"))?;
-        if !out.status.success() {
-            return Err(format!(
-                "{origin}: process {}: {}",
-                out.status,
-                String::from_utf8_lossy(&out.stderr).trim()
-            ));
-        }
-        Ok(out.stdout)
+        read_fixed_command(repo, commit, checkout, Command::output)
     }
+}
+
+// verus-boundary a99e5869a16e85d478b3c9e41c0f25dcea973a6148cecd31632b89957efd73c3 Supplies the launch result and process status to fixed_read and formats the origin, stderr and exit status.
+fn read_fixed_command(
+    repo: &str,
+    commit: &str,
+    checkout: Option<&Path>,
+    run: impl FnOnce(&mut Command) -> std::io::Result<std::process::Output>,
+) -> Result<Vec<u8>> {
+    let origin = format!("{repo}@{commit}:spec/catalog.json");
+    let attempt = run(&mut fixed_command(repo, commit, checkout))
+        .map(|out| (out.status.success(), out))
+        .map_err(|e| format!("{origin}: {e}"));
+    let out = policy::fixed_read(attempt, |out| {
+        format!(
+            "{origin}: process {}: {}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr).trim()
+        )
+    })?;
+    Ok(out.stdout)
 }
 
 // verus-boundary 28c9a9a10263e4984687b1587898b68fb255fd3035210f21528eec241b347fc4 Uses serde_json string decoding and the standard library Unicode whitespace definition.
 fn nonempty(v: &Value) -> bool {
     v.as_str().is_some_and(|s| !s.trim().is_empty())
 }
-// verus-boundary bfb5d173a1dee45585b27ff7dff07c6a94ef745e2687f32ebee5542dcd9fbcb2 Reads the HTTPS scheme and explicit authority from the wire and parses its host through the URL crate.
+// verus-boundary 02e809b4f86c5e20a9c6c3587e84ac9c25d4a320109b1e30ccd9eda3faadb486 Passes scheme, authority prefix and native URL host parsing to evidence_url.
 fn https(v: &Value) -> bool {
     v.as_str().is_some_and(|value| {
         let Some((scheme, authority_and_path)) = value.split_once("://") else {
             return false;
         };
-        scheme.eq_ignore_ascii_case("https")
-            && !authority_and_path.starts_with(['/', '\\', '?', '#'])
-            && url::Url::parse(value).is_ok_and(|url| url.host_str().is_some())
+        policy::evidence_url(
+            scheme.eq_ignore_ascii_case("https"),
+            authority_and_path.starts_with(['/', '\\', '?', '#']),
+            || url::Url::parse(value).is_ok_and(|url| url.host_str().is_some()),
+        )
     })
 }
 // verus-boundary 3b54b4d82819cfb4d9ddf1fff63deaf2f8e739b757245c10e6b8c7ea6f3e1c7f Reads the keys of a serde_json object for the requested wire schema.
 fn keys_allowed(row: &Map<String, Value>, keys: &[&str]) -> bool {
     row.keys().all(|k| keys.contains(&k.as_str()))
 }
-// verus-boundary cf7d9553896e6b00d59b62efe9bd441b1a29df01656339dd3f4a27f24a0696ba Extracts wire fields using Serde, Regex, URL and set APIs, then maps catalog_schema, catalog_header, requirement_error and contract_error outcomes to diagnostics.
+// verus-boundary 4dc072fb4163711778dbfd635121e33d53c487be4f995841df1d7324b1394742 Supplies Serde fields, set membership and string facts to catalog_schema, catalog_header, requirement_error, historical_text and contract_error.
 fn requirements(doc: &Value, repo: &str, allow_v1: bool) -> Result<HashSet<String>> {
     let version = doc["schema"].as_u64().ok_or("expected integer schema")?;
     if !policy::catalog_schema(version, allow_v1) {
@@ -248,11 +261,12 @@ fn requirements(doc: &Value, repo: &str, allow_v1: bool) -> Result<HashSet<Strin
             }
         } else {
             let text = &row["text"];
-            if !nonempty(text)
-                && !text.as_array().is_some_and(|lines| {
-                    lines.iter().all(Value::is_string) && lines.iter().any(nonempty)
-                })
-            {
+            let lines = text.as_array();
+            if !policy::historical_text(
+                nonempty(text),
+                lines.is_some_and(|v| v.iter().all(Value::is_string)),
+                lines.is_some_and(|v| v.iter().any(nonempty)),
+            ) {
                 return Err(format!("{id}: requirement text is required"));
             }
         }
@@ -568,6 +582,78 @@ impl<'a> Catalogs<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn catalog_source_preserves_launch_exit_and_success_results() {
+        use std::os::unix::process::ExitStatusExt;
+        use std::process::{ExitStatus, Output};
+        let repo = "chrono-harness/chrono-harness-pr";
+        let commit = "f".repeat(40);
+        let origin = format!("{repo}@{commit}:spec/catalog.json");
+        for checkout in [None, Some(Path::new("local path"))] {
+            let read = |result: std::io::Result<Output>| {
+                read_fixed_command(repo, &commit, checkout, |cmd| {
+                    assert_eq!(cmd.get_program(), if checkout.is_some() { "git" } else { "curl" });
+                    assert!(cmd.get_args().last().unwrap().to_str().unwrap().contains(&commit));
+                    result
+                })
+            };
+            let output = |code| Output {
+                status: ExitStatus::from_raw(code << 8),
+                stdout: vec![0xff, 0],
+                stderr: b"  denied\n".to_vec(),
+            };
+            assert_eq!(read(Ok(output(0))).unwrap(), [0xff, 0]);
+            assert_eq!(
+                read(Ok(output(7))).unwrap_err(),
+                format!("{origin}: process exit status: 7: denied")
+            );
+            assert_eq!(
+                read(Err(std::io::Error::other("missing tool"))).unwrap_err(),
+                format!("{origin}: missing tool")
+            );
+        }
+    }
+
+    #[test]
+    fn catalog_source_checks_historical_text_and_both_evidence_fields() {
+        use serde_json::json;
+        let repo = "chrono-harness/chrono-harness-pr";
+        let mut doc = json!({"schema":1,"repository":repo,"requirements":[
+            {"id":"pr/watch","title":"Watch","requires":[],"text":"watch"}],"deliveries":[]});
+        let parse = |doc: &Value, old| parse_catalog(
+            doc.to_string().as_bytes(), repo, old, None, &GitCatalogReader
+        );
+        assert!(parse(&doc, true).is_ok());
+        assert_eq!(parse(&doc, false).unwrap_err().to_string(), "unexpected schema 1");
+        for (text, accepted) in [
+            (json!(["", "observe"]), true), (json!("  "), false), (json!([]), false),
+            (json!(["\u{2003}"]), false), (json!(["x", 1]), false),
+        ] {
+            doc["requirements"][0]["text"] = text;
+            assert_eq!(parse(&doc, true).is_ok(), accepted);
+        }
+        doc["schema"] = json!(2);
+        let valid = json!(["HTTPS://example.org/report"]);
+        doc["requirements"][0] = json!({"id":"pr/watch","title":"Watch","requires":[],
+            "behavior":"watch","acceptance":["done"],"evidence":valid});
+        doc["deliveries"] = json!([{"requirement":"pr/watch","tag":"v1.0.0","state":"ready",
+            "change":"added","evidence":valid}]);
+        assert!(parse(&doc, false).is_ok());
+        for field in ["requirements", "deliveries"] {
+            for invalid in ["http://example.org", "https://", "https:///x", "https://\\x", "https://?host", "https://#host", "https://bad host"] {
+                let mut bad = doc.clone();
+                bad[field][0]["evidence"] = json!([invalid]);
+                let error = parse(&bad, false).unwrap_err();
+                assert!(matches!(error, CatalogError::Invalid(_)));
+                assert!(error.to_string().contains("HTTPS"), "{field}: {invalid}");
+            }
+        }
+        doc["deliveries"] = Value::Null;
+        assert_eq!(parse(&doc, false).unwrap_err(), CatalogError::Invalid("deliveries must be an array".into()));
+        assert_eq!(CatalogError::Read("transport".into()).to_string(), "transport");
+    }
 
     #[test]
     fn catalog_identity_separates_product_names_ids_pins_and_tags() {

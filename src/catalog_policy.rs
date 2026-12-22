@@ -1078,6 +1078,40 @@ pub fn independent_report(
     }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(out =>
+    requires forall|t: T| attempt == Ok::<(bool, T), E>((false, t)) ==> failure.requires((t,)),
+    ensures match attempt {
+        Err(e) => out == Err::<T, E>(e),
+        Ok((success, t)) => if success { out == Ok::<T, E>(t) }
+            else { out matches Err(e) && failure.ensures((t,), e) },
+    }
+))]
+pub fn fixed_read<T, E>(
+    attempt: Result<(bool, T), E>,
+    failure: impl FnOnce(T) -> E,
+) -> Result<T, E> {
+    let (success, output) = attempt?;
+    if !success {
+        return Err(failure(output));
+    }
+    Ok(output)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(valid =>
+    requires https && !delimiter ==> has_host.requires(()),
+    ensures if https && !delimiter { has_host.ensures((), valid) } else { !valid }
+))]
+pub fn evidence_url(https: bool, delimiter: bool, has_host: impl FnOnce() -> bool) -> bool {
+    https && !delimiter && has_host()
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(valid =>
+    ensures valid == (scalar || (strings && content))
+))]
+pub fn historical_text(scalar: bool, strings: bool, content: bool) -> bool {
+    scalar || (strings && content)
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(result =>
     ensures result == (version == 2 || allow_v1 && version == 1)
 ))]
