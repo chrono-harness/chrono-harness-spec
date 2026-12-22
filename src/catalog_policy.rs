@@ -57,6 +57,56 @@ pub fn check_host_bindings(candidates: usize, hosts: usize) -> bool {
     candidates == 0 && hosts != 0
 }
 
+/// A host count includes the entry repository and is evidence of a complete check.
+#[cfg_attr(verus_keep_ghost, verus_spec(out =>
+    requires present ==> inspect.requires(()),
+    ensures !present ==> out == Ok::<Option<usize>, String>(None),
+        present ==> match out {
+            Ok(Some(count)) => inspect.ensures((), Ok(())) && count == providers + 1,
+            Ok(None) => false,
+            Err(reason) => inspect.ensures((), Err(reason))
+                || (inspect.ensures((), Ok(())) && providers == usize::MAX
+                    && reason@ == "binding host count overflow"@),
+        }
+))]
+pub fn binding_hosts(
+    present: bool,
+    providers: usize,
+    inspect: impl FnOnce() -> Result<(), String>,
+) -> Result<Option<usize>, String> {
+    if !present {
+        return Ok(None);
+    }
+    inspect()?;
+    if providers == usize::MAX {
+        return Err("binding host count overflow".to_string());
+    }
+    Ok(Some(providers + 1))
+}
+
+/// Fragments can introduce cross-host edges, so they require all hosts.
+#[cfg_attr(verus_keep_ghost, verus_spec(out =>
+    requires fragments == 0 && !(qualified matches Some((_, false))) ==> criterion.requires(()),
+    ensures fragments != 0 ==> out.is_none(),
+        fragments == 0 ==> match qualified {
+            Some((owner, false)) => out == Some(owner),
+            _ => criterion.ensures((), out),
+        }
+))]
+pub fn registration_scope<'a>(
+    fragments: usize,
+    qualified: Option<(&'a str, bool)>,
+    criterion: impl FnOnce() -> Option<&'a str>,
+) -> Option<&'a str> {
+    if fragments != 0 {
+        return None;
+    }
+    if let Some((owner, false)) = qualified {
+        return Some(owner);
+    }
+    criterion()
+}
+
 /// Inspect the completed command even when its stdin write failed.
 #[cfg_attr(verus_keep_ghost, verus_spec(out =>
     requires forall|t: T| wait == Ok::<(bool, T), E>((false, t)) ==> failure.requires((t,)),

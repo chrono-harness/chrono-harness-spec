@@ -770,25 +770,22 @@ pub fn query(catalogs: &mut Catalogs<'_>, opts: &Options) -> Result<Value> {
     snapshot.select(opts)
 }
 
-// verus-boundary 9c0d5cdfc0ba87cba188df8a69ebba0afe2b2c8e8f92bcd8b212e3787ac0831d Parses explicit host selectors while preserving the full scope of cross-host fragments and product requirements.
+// verus-boundary 25cfceb46b7781991b1726febdf48a80a1ae4663b019a229cb7ad6607b3224a6 Parses explicit host selectors with registration_scope, preserving cross-host fragment scope and validated criterion identities.
 fn registration_owner(opts: &Options) -> Option<&str> {
-    if !opts.fragment.is_empty() {
-        return None;
-    }
     let start = opts.start.as_deref()?;
+    let qualified = start.split_once("::").map(|(owner, key)| {
+        (owner, key.starts_with(&format!("{owner}/")))
+    });
     // The only cross-product arcs are requirement prerequisites. In reverse
     // they cannot re-enter another host's criteria, since acceptance points out.
-    if let Some((owner, key)) = start.split_once("::") {
-        if !key.starts_with(&format!("{owner}/")) {
-            return Some(owner);
+    crate::catalog_policy::registration_scope(opts.fragment.len(), qualified, || {
+        let (requirement, tail) = start.split_once('@')?;
+        let (revision, digest) = tail.split_once(":criterion:")?;
+        if !valid_oid(revision) || !valid_oid(digest) {
+            return None;
         }
-    }
-    let (requirement, tail) = start.split_once('@')?;
-    let (revision, digest) = tail.split_once(":criterion:")?;
-    if !valid_oid(revision) || !valid_oid(digest) {
-        return None;
-    }
-    Some(requirement.split_once('/')?.0)
+        Some(requirement.split_once('/')?.0)
+    })
 }
 
 // verus-boundary 654dab47a3498aa9f4182b1e56dd840cb766c9d63668bb740a28c04f18bebec7 Apply select_host and trace_endpoints to parsed names, JSON node identities and fixed revisions. Retain host read errors and coverage gaps.
@@ -903,20 +900,13 @@ fn registered(catalogs: &mut Catalogs<'_>, owner: Option<&str>) -> Result<Snapsh
     Ok(snapshot)
 }
 
-// verus-boundary 06e9ddc7550017fb297a678e04fd902699d013cf56b0a108210798d24bdf63de Uses only indexed hosts and the committed entry snapshot for binding validation.
+// verus-boundary 888a19f154602e96fd640629b523fbfd0f8cf2d6dffafabecab1e5a08992dbba Uses binding_hosts and the registered snapshot to count the entry and indexed hosts only after complete binding validation.
 pub(crate) fn check_bindings(catalogs: &mut Catalogs<'_>) -> Result<usize> {
-    if !catalogs
-        .folder
-        .parent()
-        .ok_or("missing host root")?
-        .join(BINDINGS)
-        .is_file()
-    {
-        return Err(format!("{MAIN}: missing {BINDINGS}"));
-    }
-    let snapshot = registered(catalogs, None)?;
-    require_complete(&snapshot)?;
-    Ok(catalogs.hosts.len() + 1)
+    let bindings = catalogs.folder.parent().ok_or("missing host root")?.join(BINDINGS);
+    crate::catalog_policy::binding_hosts(bindings.is_file(), catalogs.hosts.len(), || {
+        require_complete(&registered(catalogs, None)?)
+    })?
+    .ok_or_else(|| format!("{MAIN}: missing {BINDINGS}"))
 }
 
 // verus-boundary b4ce556ea2bfc8ae703cf17e0bdd3e02b45c0099353d964e78e54395f4b743f3 Format repository and criterion diagnostics when bindings_complete rejects their counts.
@@ -1669,6 +1659,55 @@ mod tests {
             "missing pin"
         );
     }
+    #[test]
+    fn binding_count_requires_the_entry_and_a_complete_snapshot() {
+        use crate::catalog_policy::binding_hosts;
+        assert_eq!(binding_hosts(false, 24, || panic!("no entry")).unwrap(), None);
+        let mut snapshot = Snapshot::default();
+        assert_eq!(binding_hosts(true, 24, || require_complete(&snapshot)).unwrap(), Some(25));
+        assert_eq!(binding_hosts(true, 0, || Ok(())).unwrap(), Some(1));
+        snapshot.gaps.insert(MAIN.into(), "unavailable fixed host revision".into());
+        let failure = binding_hosts(true, 24, || require_complete(&snapshot)).unwrap_err();
+        assert_eq!(failure, format!("incomplete bindings:\n{MAIN}: unavailable fixed host revision"));
+        assert_eq!(binding_hosts(true, usize::MAX, || Err("read".into())).unwrap_err(), "read");
+        assert_eq!(binding_hosts(true, usize::MAX, || Ok(())).unwrap_err(), "binding host count overflow");
+    }
+
+    #[test]
+    fn missing_entry_binding_fails_before_a_remote_read() {
+        struct NoRead;
+        impl crate::catalog::FixedCatalogReader for NoRead {
+            fn read(&self, _: &str, _: &str, _: Option<&Path>) -> Result<Vec<u8>> {
+                panic!("unexpected external catalog");
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let spec = dir.path().join("spec");
+        std::fs::create_dir(&spec).unwrap();
+        let repo = "chrono-harness/chrono-harness-ci";
+        let index = json!({"schema":1,"repositories":{(repo):REV},"hosts":{(repo):"en"}});
+        std::fs::write(spec.join("sources.json"), index.to_string()).unwrap();
+        let mut catalogs = Catalogs::open(&spec, None, &[], &NoRead).unwrap();
+        assert_eq!(check_bindings(&mut catalogs).unwrap_err(), format!("{MAIN}: missing {BINDINGS}"));
+    }
+
+    #[test]
+    fn registration_scope_keeps_criterion_lookup_lazy() {
+        use crate::catalog_policy::registration_scope;
+        let qualified = Some(("spec", false));
+        assert_eq!(registration_scope(1, qualified, || panic!()), None);
+        assert_eq!(registration_scope(0, qualified, || panic!()), Some("spec"));
+        assert_eq!(registration_scope(0, Some(("ci", true)), || None), None);
+        assert_eq!(registration_scope(0, None, || Some("ci")), Some("ci"));
+        let mut opts = Options {
+            start: None, reverse: true, relation: vec![], fragment: vec![],
+        };
+        for invalid in [format!("ci/scope@bad:criterion:{REV}"), format!("ci/scope@{REV}:criterion:short")] {
+            opts.start = Some(invalid);
+            assert_eq!(registration_owner(&opts), None);
+        }
+    }
+
     #[test]
     fn strict_index_rejects_source_and_condition_gaps() {
         let mut snap = Snapshot::default();
