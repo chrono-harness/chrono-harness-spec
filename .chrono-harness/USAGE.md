@@ -10,7 +10,7 @@ Setup binds the repository and default branch from origin. Selected components: 
 
 [Contribution guidelines](https://github.com/chrono-harness/chrono-harness-instructions/blob/dev/docs/contributing.md)
 
-On first checkout, run `mise trust` and `mise run harness-setup`. The default installation policy is `stable`. The [pinned recipe](../.config/mise/conf.d/chrono-harness.toml) lists the fixed versions. Set individual commands to stable, preview or an exact tag in the Copier answer `tool_versions`. To override the selection once, run `CHRONO_TOOL_CHANNEL=preview mise run harness-setup`. You can also use `stable` or an exact `v` tag. Run setup without the override to restore your saved choices. CI uses the same settings via `sh .chrono-harness/install-tools.sh` on branches, tags and detached commits.
+On first checkout, run `mise trust` and `mise run harness-setup`. Each setup resolves the latest public stable release for the 21 commands in the [installation request](installer/request.json). The [pinned recipe](../.config/mise/conf.d/chrono-harness.toml) supplies the Rust and Verus versions and the initial tool versions. Set per-command overrides in the Copier answer `tool_versions`. To change the selection for one setup, run `CHRONO_TOOL_CHANNEL=preview mise run harness-setup`. You can also use `stable` or an exact `v` tag. Run ordinary setup to restore the saved choices. [CI bootstrap](ci/bootstrap.sh) calls the same installer for the registered Chrono commands and the diagnostics publisher. Compare the versions in `.chrono-harness/state/tool-selection/versions.toml` when installations run at different times.
 
 ## Validate a candidate
 
