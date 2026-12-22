@@ -6,7 +6,7 @@
 
 从[项目入口](https://github.com/chrono-harness/chrono-harness-main)查找组件、仓库和示例。安装从 origin 绑定仓库和默认分支。本仓选择 `cache`, `ci`, `diagnostics`, `distribution`, `harness`, `host-bootstrap`, `host-release`, `inputs`, `instructions`, `judge-ci`, `judge-cost`, `judge-filemap`, `judge-mixed`, `judge-projects`, `registration`, `judge-routes`, `judge-workflow`, `pr`, `test-git`, `worktree`, `verus`。
 
-首次检出运行 `mise trust` 和 `mise run harness-setup`。默认选择 stable，[固定配方](../.config/mise/conf.d/chrono-harness.toml)列出引导工具的固定版本。安装请求为清单中的每个命令选择 stable，每次 setup 都会解析最新公开正式版。Copier 的 `tool_versions` 可分别选择 stable、preview 或精确标签。临时使用预览版时运行 `CHRONO_TOOL_CHANNEL=preview mise run harness-setup`，也可换为 stable 或精确 v 标签。再次普通安装恢复保存的选择。CI 在分支、标签和分离 HEAD 上均通过 `sh .chrono-harness/install-tools.sh` 使用相同设置。
+首次检出运行 `mise trust` 和 `mise run harness-setup`。每次普通安装会为[安装请求](installer/request.json)中的 21 个命令解析最新公开正式版。[固定配方](../.config/mise/conf.d/chrono-harness.toml)提供 Rust、Verus 配对版本和工具初始版本。Copier 的 `tool_versions` 可逐项覆盖。临时使用预览版时运行 `CHRONO_TOOL_CHANNEL=preview mise run harness-setup`，也可换成 `stable` 或精确的 `v` 标签。再次普通安装恢复保存的选择。[CI 引导脚本](ci/bootstrap.sh)为登记的 Chrono 命令和诊断工具调用同一安装器。不同时间安装时，可比较 `.chrono-harness/state/tool-selection/versions.toml` 中的实际版本。
 
 ## 验证候选
 

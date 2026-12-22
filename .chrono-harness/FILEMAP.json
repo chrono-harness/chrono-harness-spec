@@ -100,6 +100,10 @@
       "edges": [
         {
           "kind": "test-execution",
+          "to": "test:rust-proof-policy-tests"
+        },
+        {
+          "kind": "test-execution",
           "to": "test:spec-tests"
         }
       ]
@@ -205,7 +209,16 @@
       "owner": "host",
       "surface": "product",
       "cost": "unmeasured",
-      "edges": []
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:rust-proof-policy-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:spec-tests"
+        }
+      ]
     },
     {
       "path": ".chrono-harness/setup-maintenance.sh",
@@ -219,14 +232,32 @@
       "owner": "host",
       "surface": "product",
       "cost": "unmeasured",
-      "edges": []
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:rust-proof-policy-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:spec-tests"
+        }
+      ]
     },
     {
       "path": ".chrono-harness/installer/request.json",
       "owner": "host",
       "surface": "product",
       "cost": "unmeasured",
-      "edges": []
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:rust-proof-policy-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:spec-tests"
+        }
+      ]
     },
     {
       "path": ".chrono-harness/judges-linux-x86_64.json",
@@ -329,7 +360,16 @@
       "owner": "host",
       "surface": "membership",
       "cost": "unmeasured",
-      "edges": []
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:rust-proof-policy-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:spec-tests"
+        }
+      ]
     },
     {
       "path": ".chrono-harness/verification/README.md",
@@ -435,7 +475,16 @@
       "owner": "host",
       "surface": "membership",
       "cost": "unmeasured",
-      "edges": []
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:rust-proof-policy-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:spec-tests"
+        }
+      ]
     },
     {
       "path": ".config/mise/conf.d/template-bootstrap.toml",

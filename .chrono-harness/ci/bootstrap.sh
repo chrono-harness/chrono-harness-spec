@@ -38,16 +38,26 @@ fi
 hosted=false
 if [ "$#" -eq 0 ] && [ "${GITHUB_ACTIONS:-}" = true ]; then
     hosted=true
-    set -- rust
+    # Limit the installer's stable selection to registered CI consumers.
+    # The remaining mise install also prepares the pinned Rust and Verus pair.
     while IFS= read -r program; do
         name=${program#"$bin"/}
         case "$name" in */*|""|.|..) echo "Invalid registered tool path: $program" >&2; exit 1 ;; esac
-        set -- "$@" "http:$name"
+        case "$name" in chrono-*) set -- "$@" "$name" ;; esac
     done <<EOF
 $programs
 EOF
     mise trust
-    mise install "$@"
+    disabled=$(mise settings get disable_tools)
+    skip=$(jq -er --argjson disabled "$disabled" --args '
+        $ARGS.positional as $needed | [.tools[].command] as $available |
+        if ($needed - $available | length) > 0 then
+            error("Missing installation request for " + (($needed - $available) | join(", ")))
+        else
+            ($disabled + (($available - $needed) | map("http:" + .))) | join(",")
+        end
+    ' "$@" < .chrono-harness/installer/request.json)
+    MISE_DISABLE_TOOLS=$skip sh .chrono-harness/install-tools.sh
 fi
 
 ci_selected=false
