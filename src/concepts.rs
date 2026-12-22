@@ -555,7 +555,7 @@ impl Snapshot {
         Ok(())
     }
 
-    // verus-boundary 84618705a3710d49b8b05535069cad496f32357eb1e793f9576894a28a06e8e1 Parses declared facts. A fragment is caller-supplied data and cannot redefine catalog nodes.
+    // verus-boundary a8c438cde426ce1ba1983ba3f99a780239768262d9e013a5fb2ab3a8ac610a83 Passes native product bytes to valid_id and endpoint markers and ownership facts to fragment_edge before insertion.
     fn fragment(&mut self, value: &Value) -> Result<()> {
         if value["schema"] != "chrono-concepts/v1" {
             return Err("expected chrono-concepts/v1".into());
@@ -565,7 +565,7 @@ impl Snapshot {
         let owner = repo
             .strip_prefix(PREFIX)
             .ok_or("expected Chrono Harness owner")?;
-        if !valid_oid(rev) || owner.bytes().fold(0, crate::catalog_policy::id_step) != 1 {
+        if !valid_oid(rev) || !crate::catalog_policy::valid_id(owner.as_bytes(), false) {
             return Err("invalid owner or commit".into());
         }
         for row in list(value, "nodes")? {
@@ -586,6 +586,7 @@ impl Snapshot {
                 return Err(format!("duplicate node {id}"));
             }
         }
+        let prefix = format!("{owner}@{rev}:");
         for row in list(value, "edges")? {
             let from = field(row, "from")?;
             let rel = field(row, "relation")?;
@@ -595,13 +596,20 @@ impl Snapshot {
                 return Err(format!("invalid fragment relation {rel}"));
             }
             let source = format!("{repo}@{rev}:{loc}");
-            if !from.contains('@') || !to.contains('@') {
-                return Err(format!("{source}: endpoints require fixed revisions"));
-            }
-            if !from.starts_with(&format!("{owner}@{rev}:"))
-                && !to.starts_with(&format!("{owner}@{rev}:"))
-            {
-                return Err(format!("{source}: expected an endpoint owned by {repo}"));
+            use crate::catalog_policy::FragmentEdge;
+            match crate::catalog_policy::fragment_edge(
+                from.contains('@'),
+                to.contains('@'),
+                from.starts_with(&prefix),
+                to.starts_with(&prefix),
+            ) {
+                FragmentEdge::Unpinned => {
+                    return Err(format!("{source}: endpoints require fixed revisions"));
+                }
+                FragmentEdge::Foreign => {
+                    return Err(format!("{source}: expected an endpoint owned by {repo}"));
+                }
+                FragmentEdge::Owned => {}
             }
             if !self
                 .edges
@@ -1907,6 +1915,20 @@ mod tests {
         again.fragment(&v).unwrap();
         assert_eq!(result, again.select(&opts).unwrap());
     }
+    #[test]
+    fn fragment_edges_bind_either_local_endpoint_and_reject_an_unrelated_pair() {
+        for field in ["from", "to"] {
+            let mut value = doc();
+            value["edges"][0][field] = json!(format!("other@{REV}:source:dev:one:a"));
+            Snapshot::default().fragment(&value).unwrap();
+            value["edges"][0][field] = json!("unbound");
+            assert!(Snapshot::default().fragment(&value).unwrap_err().ends_with("endpoints require fixed revisions"));
+        }
+        let mut value = doc();
+        value["commit"] = json!("2".repeat(40));
+        assert!(Snapshot::default().fragment(&value).unwrap_err().ends_with("expected an endpoint owned by chrono-harness/chrono-harness-ci"));
+    }
+
     #[test]
     fn invalid_binds_do_not_create_endpoints() {
         let mut v = doc();
