@@ -61,7 +61,7 @@ fn provider_trace(host: &dyn Host, language: &str, separate_reader: bool) -> Res
     unique_json(&trace)
 }
 
-// verus-boundary 3ea0c27ca3852d7d40180a9e0a0a751474323c56b29c474ee27bb7904b43a60b Read pinned tree entries and apply regular_blob and needs_rule_trace before fetching and hashing the provider documents.
+// verus-boundary eb8d1b29b97041ee265099ef88b5c572c48db1197eeee5a9e45992167ccbdd2b Opens an indexed checkout or fetches its pin in a temporary directory, passing the registered locale and reader to provider_trace.
 fn provider_graph(
     checkout: Option<&Path>,
     language: &str,
@@ -78,6 +78,19 @@ fn provider_graph(
         fetch_snapshot(&Local(scratch.path()), repo, commit)?;
         scratch.path()
     });
+    provider_documents(host, repo, commit, catalog, |path| {
+        provider_trace(&Local(path), language, separate_reader)
+    })
+}
+
+// verus-boundary 34ffd40411adb745166b395754cdadc727d09e364a1d68e544c4f9a9fcae7de0 Read pinned tree entries and apply regular_blob and needs_rule_trace before fetching and hashing the provider documents.
+fn provider_documents(
+    host: &dyn Host,
+    repo: &str,
+    commit: &str,
+    catalog: &Value,
+    read_trace: impl FnOnce(&Path) -> Result<Value>,
+) -> Result<Value> {
     let mut tree = BTreeMap::new();
     let files = host.call("git", &["ls-tree", "-rz", commit], None)?;
     for item in std::str::from_utf8(&files)
@@ -136,7 +149,7 @@ fn provider_graph(
                 _ => return Err(format!("missing or unsupported {path}")),
             }
         }
-        let observed = provider_trace(&Local(scratch.path()), language, separate_reader)?;
+        let observed = read_trace(scratch.path())?;
         for (i, part) in ["selection", "guide"].into_iter().enumerate() {
             let path = field(&observed[part], "path")?;
             matched[i] = digests
@@ -1820,6 +1833,35 @@ mod tests {
         }
         assert!(!trace_endpoints(REV, false, true, criterion, source));
         assert!(!trace_endpoints(REV, true, false, criterion, source));
+    }
+
+    #[test]
+    fn provider_rejects_a_second_mode_for_the_same_pinned_path() {
+        struct Duplicate;
+        impl Host for Duplicate {
+            fn call(&self, tool: &str, args: &[&str], input: Option<&Value>) -> Result<Vec<u8>> {
+                let actual = Fixture("ok").call(tool, args, input)?;
+                if tool == "git" && args == ["ls-tree", "-rz", REV] {
+                    let mut prefix = format!("120000 blob {REV}\t{BINDINGS}\0").into_bytes();
+                    prefix.extend(actual);
+                    Ok(prefix)
+                } else {
+                    Ok(actual)
+                }
+            }
+        }
+        let doc = json!({"repository":MAIN,"requirements":[]});
+        let run = |host: &dyn Host| provider_documents(host, MAIN, REV, &doc, |root| {
+            assert_eq!(std::fs::read(root.join("CLAUDE.md")).unwrap(), b"{}");
+            assert_eq!(std::fs::read(root.join(".chrono-harness/rules.json")).unwrap(), b"{}");
+            Fixture("ok").call("chrono-instructions",
+                &["rules","--host-root",".","--trace","--embedded"], None)
+                .and_then(|bytes| unique_json(&bytes))
+        });
+        let expected = format!("duplicate tree entry {BINDINGS}");
+        assert_eq!(host_graph(&Duplicate, MAIN, REV, &doc).unwrap_err(), expected);
+        assert_eq!(run(&Fixture("ok")).unwrap()["repository"], MAIN);
+        assert_eq!(run(&Duplicate).unwrap_err(), expected);
     }
 
     #[test]
