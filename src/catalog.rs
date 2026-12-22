@@ -533,7 +533,7 @@ impl<'a> Catalogs<'a> {
 
     // A full graph has independent fixed endpoints. Keep the host's six-reader
     // budget and report failures in deterministic repository order.
-    // verus-boundary cfd9fa629e105477a1cc2dddd4c0766095dfa1b4f2479e48bbf09612ec819ba1 Joins bounded independent catalog readers and stores their validated documents in input order.
+    // verus-boundary 1217ca98c92c870dce2719d0c9148b282760bf0477601251c95305d58314fab5 Supplies every joined reader result in source order to catalog_batch and stores only complete batches.
     pub fn load_all(&mut self) -> Result<()> {
         let missing: Vec<_> = self
             .repositories()
@@ -546,13 +546,14 @@ impl<'a> Catalogs<'a> {
                     .iter()
                     .map(|repo| scope.spawn(|| self.read_document(repo)))
                     .collect();
-                handles
-                    .into_iter()
-                    .map(|h| {
-                        h.join()
-                            .map_err(|_| "catalog reader terminated".to_string())?
-                    })
-                    .collect::<Result<Vec<_>>>()
+                let mut results = Ok(Vec::with_capacity(batch.len()));
+                for handle in handles {
+                    let next = handle
+                        .join()
+                        .unwrap_or_else(|_| Err("catalog reader terminated".into()));
+                    results = policy::catalog_batch(results, next);
+                }
+                results
             })?;
             self.loaded.extend(batch.iter().cloned().zip(results));
         }
@@ -582,6 +583,47 @@ impl<'a> Catalogs<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn catalog_batch_joins_all_readers_and_keeps_the_first_error_in_source_order() {
+        use serde_json::json;
+        use std::sync::Mutex;
+        struct Reader {
+            panic_on: String,
+            reads: Mutex<Vec<String>>,
+        }
+        impl FixedCatalogReader for Reader {
+            fn read(&self, repo: &str, _: &str, _: Option<&Path>) -> Result<Vec<u8>> {
+                self.reads.lock().unwrap().push(repo.to_string());
+                if repo == self.panic_on {
+                    panic!("reader failure");
+                }
+                Err(format!("read failed for {repo}"))
+            }
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path();
+        let a = format!("{PREFIX}a");
+        let b = format!("{PREFIX}b");
+        let sha = "a".repeat(40);
+        let index = json!({"schema":1,"repositories":{(b.clone()):sha,(a.clone()):sha}});
+        let entry = json!({"schema":2,"repository":MAIN,"requirements":[],"deliveries":[]});
+        std::fs::write(folder.join("sources.json"), index.to_string()).unwrap();
+        std::fs::write(folder.join("catalog.json"), entry.to_string()).unwrap();
+        for (panic_on, expected) in [
+            (b.clone(), format!("read failed for {a}")),
+            (a.clone(), "catalog reader terminated".to_string()),
+        ] {
+            let reader = Reader { panic_on, reads: Mutex::default() };
+            let mut catalogs = Catalogs::open(folder, None, &[], &reader).unwrap();
+            assert_eq!(catalogs.repositories(), [MAIN, &a, &b]);
+            assert_eq!(catalogs.load_all().unwrap_err(), expected);
+            assert!(catalogs.loaded.is_empty());
+            let mut reads = reader.reads.into_inner().unwrap();
+            reads.sort();
+            assert_eq!(reads, [a.clone(), b.clone()]);
+        }
+    }
 
     #[cfg(unix)]
     #[test]
