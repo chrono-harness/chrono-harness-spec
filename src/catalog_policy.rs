@@ -86,6 +86,26 @@ pub fn provider_reader<'a>(separate: bool, provider: &'a str, default: &'a str) 
     if separate { provider } else { default }
 }
 
+pub enum TreeError {
+    MissingMode,
+    DuplicatePath,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(out =>
+    ensures match out {
+        Err(TreeError::MissingMode) => mode.is_none(),
+        Err(TreeError::DuplicatePath) => mode.is_some() && occupied,
+        Ok(value) => !occupied && mode == Some(value),
+    }
+))]
+pub fn tree_mode(mode: Option<&str>, occupied: bool) -> Result<&str, TreeError> {
+    match mode {
+        None => Err(TreeError::MissingMode),
+        Some(_) if occupied => Err(TreeError::DuplicatePath),
+        Some(value) => Ok(value),
+    }
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(out =>
     requires forall|r: &T| base.is_none() && candidate.is_none() && report == Some(r)
         ==> read.requires((r,)),
@@ -127,6 +147,13 @@ pub fn needs_rule_trace<E, F: FnOnce() -> Result<bool, E>>(
     bindings: F,
 ) -> Result<bool, E> {
     if rules { Ok(true) } else { bindings() }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(same =>
+    ensures same == (path@ == key@ && owner@ == instance@)
+))]
+pub fn registered_source(path: &str, owner: &str, key: &str, instance: &str) -> bool {
+    path == key && owner == instance
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(attach =>
