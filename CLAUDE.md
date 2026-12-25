@@ -1,6 +1,6 @@
 # Project guide
 
-[简体中文](AGENTS.zh-CN.md) · [中文规则原文](https://github.com/chrono-harness/chrono-harness-instructions/blob/8ca5c8c09a47aeececce1a963678d4263520e0eb/rules.json)
+[简体中文](AGENTS.zh-CN.md) · [中文规则原文](https://github.com/chrono-harness/chrono-harness-instructions/blob/8dcd13aca90e4ec070799c7b94e22cfcf90b0835/rules.json)
 
 See the [Chrono Harness project index](https://github.com/chrono-harness/chrono-harness-main) for component documentation, repositories and examples.
 
@@ -62,6 +62,14 @@ When handing work to a newcomer, start with who did what and what the reader can
 Protect existing work in an authorized isolated workspace. In the dev workflow, branch from the latest dev and choose by impact. Default to feature/ for a single feature, fix or documentation change that can be verified and shipped independently, including independent parts of cross-repository work. Use a fresh integration/ branch first to validate changes to stability, rules or gates, or to verify changes that must be checked together. A repository name or routine check alone does not determine the branch. Reassess when scope changes. If integration becomes necessary, move the affected changes to a fresh integration/ branch for validation. Run all required checks on either branch. Pin the baseline and net changes. A moving checkout provides no fixed evidence. Immediately before authorized deletion, recheck target identity, locks and declared eligibility.
 
 Keep the primary checkout on the default branch named by the registered remote’s HEAD. Develop in separate worktrees. The host triggers synchronization at task start and completion. It may also sync immediately after a confirmed push or merge to the default branch. Each time, verify the default branch and commit with the registered remote. Proceed only if the primary checkout is clean and idle and no other worktree holds the default branch. Switch back if needed and fast-forward to the verified commit. Read back the branch and commit and compare both with the remote. If there are local changes, unique commits at risk, diverged histories, contention or insufficient evidence, leave the checkout untouched and explain why. Never force a switch, reset, automatically stash or stage changes, or rewrite a task worktree during synchronization.
+
+## candidate.cross-repository
+
+Before working across repositories, verify the target repository and physical paths. Create a separate worktree from an existing trusted target. If none exists, clone only beside the checkout where the task started, keep the primary checkout and create a worktree. Put temporary outputs only in registered task-specific temporary directories. Never work elsewhere or bypass these limits with links or temporary copies.
+
+Give each task a fresh, exclusive worktree. Never share it. Record intent before creation. Use the target’s registered lifecycle entry and link the initiating repository and task to the physical path and original creation receipt. Verify enrollment, active-use protection and automatic cleanup coverage before use. Each initiating repository tracks, hands off and cleans up only the worktrees it created.
+
+Promptly commit any work you need to keep. The target repository may also reclaim its idle worktrees automatically under its own policy, even if the initiator never finishes. Committing does not reserve the directory. Recheck identity, use, preservation and retention before removal. If the target reclaimed it first, match the cleanup receipt to the original worktree and verify its removal from disk and Git. Never repeat removal or act on a replacement. If verification fails, preserve the work, stop the affected operation and explain why.
 
 ## reuse.search
 

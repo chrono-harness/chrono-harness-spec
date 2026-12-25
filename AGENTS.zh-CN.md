@@ -6,7 +6,7 @@
 
 ## 共享指令
 
-本仓在 [rules.json](.chrono-harness/rules.json) 中选择 `all`，采用[对应版本的全部中文规则](https://github.com/chrono-harness/chrono-harness-instructions/blob/8ca5c8c09a47aeececce1a963678d4263520e0eb/rules.json)。 要调整采用范围，请修改该配置。运行 `mise run harness-setup` 刷新根指南后，重新阅读生效的规则。
+本仓在 [rules.json](.chrono-harness/rules.json) 中选择 `all`，采用[对应版本的全部中文规则](https://github.com/chrono-harness/chrono-harness-instructions/blob/8dcd13aca90e4ec070799c7b94e22cfcf90b0835/rules.json)。 要调整采用范围，请修改该配置。运行 `mise run harness-setup` 刷新根指南后，重新阅读生效的规则。
 
 [中文来源与修改说明](.chrono-harness/licenses/methodology-attribution.zh-CN.md) · [English attribution](.chrono-harness/licenses/methodology-attribution.md) · [Apache 许可全文](.chrono-harness/licenses/trureturing-Apache-2.0.txt)
 
