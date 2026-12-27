@@ -22,7 +22,8 @@
         "按索引里 hosts 登记的语言和 repositories 的同一个提交读取外部宿主。在线与本地固定对象一致，宿主短名和其他仓限定名分别解析。",
         "重排条件不交换身份，跨版本、阶段和实例不混淆。无版本绑定、重复身份、非法关系和未知必要端点报告错误。",
         "正向、反向、关系过滤和互引查询返回确定路径。反查保留原方向，证据引用不自动构成采信。",
-        "来源不可读时缺口可见，独立路径仍可读。相同输入在离线检出中得到相同关系。"
+        "来源不可读时缺口可见，独立路径仍可读。相同输入在离线检出中得到相同关系。",
+        "criterion-bindings-v1、endpoint-tests、plan-concepts-v1 和 trace-run-v1 分别按请求和响应大小使用管道或在达到 64 MiB 时使用可核验文件。拒绝回执错配，保留子进程原始失败。保留 trace 请求 64 KiB 和批量消息 256 MiB 的上限。"
       ],
       "requires": ["spec/catalog-queries"],
       "evidence": ["https://github.com/chrono-harness/chrono-harness-spec/issues/24", "https://github.com/chrono-harness/chrono-harness-spec/issues/25", "https://github.com/chrono-harness/chrono-harness-spec/issues/90"]

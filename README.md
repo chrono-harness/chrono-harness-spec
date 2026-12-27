@@ -41,6 +41,8 @@ Run `chrono-spec COMMAND --help` for arguments. JSON is the default output. Text
 | `versions ID` | Find releases, plans and historical gaps. |
 | `adoption` | [Match received bytes to execution](docs/versions.md#verify-what-the-host-ran). |
 
+For graph, plan and trace queries, install peers that support `chrono-bulk-v1`. Spec sends smaller JSON messages through pipes. At 64 MiB each direction independently switches to a private file. The reader verifies the exchange identity, length and digest before using the bytes. Bulk messages are limited to 256 MiB. The CI run locator still has a 64 KiB limit. A failed command or mismatched receipt ends that query without a retry.
+
 ## Recover a failed or partial query
 
 Successful queries exit 0. A blocked plan exits 1. Continue only the operations in `order`. Invalid input, validation errors and external command failures can exit 2. Read stderr and check the ID, exact commit and source permissions. For release queries authenticate the GitHub CLI. A graph can return independent results and `gaps` together. Repair unreadable sources before relying on absence.
