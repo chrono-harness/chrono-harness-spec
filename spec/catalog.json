@@ -22,7 +22,8 @@
         "Read each external host in the language registered in hosts at the same commit selected by repositories. Online and local reads use the same pinned objects. Resolve host short names separately from names qualified by another repository.",
         "Reordering criteria preserves their identities. Keep versions, stages and instances distinct. Report unbound versions, duplicate identities, invalid relations and unknown required endpoints.",
         "Forward, reverse, relation-filtered and cross-reference queries return deterministic paths. Reverse lookup preserves edge direction. Citing evidence does not imply reliance.",
-        "Expose unreadable sources as gaps and keep independent paths readable. Offline checkouts produce the same relationships for the same inputs."
+        "Expose unreadable sources as gaps and keep independent paths readable. Offline checkouts produce the same relationships for the same inputs.",
+        "For criterion-bindings-v1, endpoint-tests, plan-concepts-v1 and trace-run-v1, carry each direction independently by pipe or verified file from 64 MiB. Reject mismatched receipts and preserve child failures. Keep the 64 KiB trace request limit and the 256 MiB bulk limit."
       ],
       "requires": ["spec/catalog-queries"],
       "evidence": ["https://github.com/chrono-harness/chrono-harness-spec/issues/24", "https://github.com/chrono-harness/chrono-harness-spec/issues/25", "https://github.com/chrono-harness/chrono-harness-spec/issues/90"]

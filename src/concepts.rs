@@ -160,41 +160,71 @@ fn provider_documents(
     )
 }
 
+// verus-boundary de61b6506d56f4e566b84a1d5c0c30ae1266eff7af972383753690f27742ec9e Bind serde_json bytes, one chrono-bulk exchange and an immediate process call. finish_query preserves command errors.
+fn host_query(
+    tool: &str,
+    args: &[&str],
+    input: Option<&Value>,
+    run: impl FnOnce(BTreeMap<String, String>, Option<&[u8]>) -> Result<Vec<u8>>,
+) -> Result<Vec<u8>> {
+    use chrono_bulk::{Exchange, MAX_BYTES};
+    let mut env = BTreeMap::new();
+    let request = input
+        .map(serde_json::to_vec)
+        .transpose()
+        .map_err(|e| e.to_string())?;
+    let exchange = match (args, request.as_deref()) {
+        ([operation], Some(bytes)) => crate::catalog_policy::request_limit(tool, operation)
+            .map(|limit| Exchange::new(operation, bytes, 67_108_864, 67_108_864, limit, MAX_BYTES))
+            .transpose()?,
+        _ => None,
+    };
+    let wire = match (&exchange, request.as_deref()) {
+        (Some(x), Some(bytes)) => {
+            x.configure(&mut env);
+            Some(x.input(bytes))
+        }
+        (_, bytes) => bytes,
+    };
+    let result = run(env, wire);
+    drop(request);
+    crate::catalog_policy::finish_query(exchange, result, Exchange::finish)
+}
+
 pub(crate) struct Local<'a>(pub(crate) &'a Path);
 impl Host for Local<'_> {
-    // verus-boundary 21eb6036eb146282daef16bb0932b0d5f9d89bac7f9d9e86a3ab391c9ef5fb69 Launches the registered child and waits after writing stdin. Supplies write, wait and exit results to host_response.
+    // verus-boundary 7e747ec4f4bdc3f12559a8aedeec1e76d69bd8ea5b283847928cfad736816fb4 Launches the registered child and waits after writing stdin. Supplies write, wait and exit results to host_response.
     fn call(&self, tool: &str, args: &[&str], input: Option<&Value>) -> Result<Vec<u8>> {
-        let mut process = Command::new(tool);
-        process
-            .current_dir(self.0)
-            .args(args)
-            .stdin(if input.is_some() {
-                Stdio::piped()
-            } else {
-                Stdio::null()
-            })
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let mut child = process.spawn().map_err(|e| format!("{tool}: {e}"))?;
-        let write = input.map(|data| {
-            child
-                .stdin
-                .take()
-                .unwrap()
-                .write_all(data.to_string().as_bytes())
-        });
-        let waited = child.wait_with_output()
-            .map(|out| (out.status.success(), out))
-            .map_err(|e| format!("{tool}: {e}"));
-        let written = write.unwrap_or(Ok(())).map_err(|e| format!("{tool}: {e}"));
-        let out = crate::catalog_policy::host_response(written, waited, |out| {
-            format!(
-                "{tool}: {}: {}",
-                out.status,
-                String::from_utf8_lossy(&out.stderr).trim()
-            )
-        })?;
-        Ok(out.stdout)
+        host_query(tool, args, input, |env, input| {
+            let mut process = Command::new(tool);
+            process
+                .current_dir(self.0)
+                .env_remove(chrono_bulk::ENV)
+                .envs(env)
+                .args(args)
+                .stdin(if input.is_some() {
+                    Stdio::piped()
+                } else {
+                    Stdio::null()
+                })
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            let mut child = process.spawn().map_err(|e| format!("{tool}: {e}"))?;
+            let write = input.map(|data| child.stdin.take().unwrap().write_all(data));
+            let waited = child
+                .wait_with_output()
+                .map(|out| (out.status.success(), out))
+                .map_err(|e| format!("{tool}: {e}"));
+            let written = write.unwrap_or(Ok(())).map_err(|e| format!("{tool}: {e}"));
+            let out = crate::catalog_policy::host_response(written, waited, |out| {
+                format!(
+                    "{tool}: {}: {}",
+                    out.status,
+                    String::from_utf8_lossy(&out.stderr).trim()
+                )
+            })?;
+            Ok(out.stdout)
+        })
     }
 }
 
@@ -1224,6 +1254,90 @@ fn inspect_plan(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bind_only_registered_peer_calls() {
+        use chrono_bulk::{ENV, MAX_BYTES, Receiver};
+        let request = json!({"query":"原始值\n"});
+        for (tool, op) in [
+            ("chrono-judge-registration", "criterion-bindings-v1"),
+            ("chrono-judge-routes", "plan-concepts-v1"),
+            ("chrono-judge-filemap", "endpoint-tests"),
+            ("chrono-ci", "trace-run-v1"),
+        ] {
+            let result = host_query(tool, &[op], Some(&request), |env, wire| {
+                assert_eq!(env.len(), 1);
+                let receiver = Receiver::parse(op, &env[ENV], MAX_BYTES, MAX_BYTES)?;
+                let expected = serde_json::to_vec(&request).unwrap();
+                assert_eq!(wire.unwrap(), expected);
+                assert_eq!(receiver.read(wire.unwrap())?, expected);
+                Ok(br#"{"ok":true}"#.to_vec())
+            })
+            .unwrap();
+            assert_eq!(result, br#"{"ok":true}"#);
+        }
+        let reply = host_query("git", &["show"], None, |env, input| {
+            assert!(env.is_empty() && input.is_none());
+            Ok(b"snapshot".to_vec())
+        })
+        .unwrap();
+        assert_eq!(reply, b"snapshot");
+    }
+
+    #[test]
+    fn plan_query_preserves_large_inputs_and_replies() {
+        use chrono_bulk::{ENV, MAX_BYTES, Receiver};
+        const T: usize = 1 << 26;
+        for size in [T - 1, T, T + 1] {
+            let input = Value::String("a".repeat(size - 2));
+            let op = "plan-concepts-v1";
+            let start = std::time::Instant::now();
+            let reply = host_query("chrono-judge-routes", &[op], Some(&input), |env, wire| {
+                let receiver = Receiver::parse(op, &env[ENV], MAX_BYTES, MAX_BYTES)?;
+                let bytes = wire.unwrap();
+                assert_eq!(bytes.len(), if size < T { size } else { 80 });
+                let original = receiver.read(bytes)?;
+                assert_eq!(original.len(), size);
+                assert!(original[1..size - 1].iter().all(|&b| b == b'a'));
+                drop(original);
+                let mut stdout = Vec::new();
+                let output = vec![b'b'; T + 1];
+                receiver.write(&mut stdout, &output)?;
+                assert_eq!(stdout.len(), 80);
+                Ok(stdout)
+            })
+            .unwrap();
+            eprintln!(
+                "plan-concepts-v1 {size} B + {} B in {:?}",
+                reply.len(),
+                start.elapsed()
+            );
+            assert_eq!(reply.len(), T + 1);
+            assert!(reply.iter().all(|&b| b == b'b'));
+        }
+    }
+
+    #[test]
+    fn trace_enforces_control_limit_and_preserves_original_errors() {
+        let peer = "chrono-ci";
+        let op = &["trace-run-v1"];
+        let at = Value::String("a".repeat(65534));
+        let over = Value::String("a".repeat(65535));
+        let rejected = host_query(peer, op, Some(&over), |_, _| {
+            panic!("oversized request dispatched")
+        });
+        assert!(rejected.unwrap_err().contains("limit"));
+        let failed = host_query(peer, op, Some(&at), |_, _| {
+            Err("original child failure".into())
+        });
+        assert_eq!(failed.unwrap_err(), "original child failure");
+        let missing = host_query(peer, op, Some(&at), |_, _| {
+            Ok(b"chrono-bulk-v1 unbound\n".to_vec())
+        });
+        assert!(missing.unwrap_err().contains("receipt mismatch"));
+        let success = host_query(peer, op, Some(&at), |_, _| Ok(b"{}".to_vec())).unwrap();
+        assert_eq!(success, b"{}");
+    }
     struct PlanHost;
     impl Host for PlanHost {
         fn call(&self, tool: &str, args: &[&str], input: Option<&Value>) -> Result<Vec<u8>> {

@@ -129,6 +129,49 @@ pub fn host_response<T, E>(
     Ok(output)
 }
 
+/// Only these four registered peers negotiate the bulk transport.
+#[cfg_attr(verus_keep_ghost, verus_spec(limit =>
+    ensures limit == if tool@ == "chrono-ci"@ && operation@ == "trace-run-v1"@ {
+        Some(65_536u64)
+    } else if (tool@ == "chrono-judge-registration"@ && operation@ == "criterion-bindings-v1"@)
+        || (tool@ == "chrono-judge-routes"@ && operation@ == "plan-concepts-v1"@)
+        || (tool@ == "chrono-judge-filemap"@ && operation@ == "endpoint-tests"@) {
+        Some(268_435_456u64)
+    } else {
+        None::<u64>
+    }
+))]
+pub fn request_limit(tool: &str, operation: &str) -> Option<u64> {
+    if tool == "chrono-ci" && operation == "trace-run-v1" {
+        Some(65_536)
+    } else if (tool == "chrono-judge-registration" && operation == "criterion-bindings-v1")
+        || (tool == "chrono-judge-routes" && operation == "plan-concepts-v1")
+        || (tool == "chrono-judge-filemap" && operation == "endpoint-tests") {
+        Some(268_435_456)
+    } else {
+        None
+    }
+}
+
+/// Decode the response only when the process completed successfully.
+#[cfg_attr(verus_keep_ghost, verus_spec(out =>
+    requires forall|x:X,b:Vec<u8>| exchange == Some(x) && result == Ok::<Vec<u8>,String>(b) ==> finish.requires((x,b)),
+    ensures match (exchange,result) {
+        (Some(x),Ok(b)) => finish.ensures((x,b),out),
+        _ => out == result,
+    }
+))]
+pub fn finish_query<X>(
+    exchange: Option<X>,
+    result: Result<Vec<u8>, String>,
+    finish: impl FnOnce(X, Vec<u8>) -> Result<Vec<u8>, String>,
+) -> Result<Vec<u8>, String> {
+    match (exchange, result) {
+        (Some(x), Ok(bytes)) => finish(x, bytes),
+        (_, original) => original,
+    }
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(out =>
     ensures out == if separate { provider } else { default }
 ))]
